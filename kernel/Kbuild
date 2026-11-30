@@ -183,8 +183,11 @@ KSU_PACKAGE_NAME ?= me.weishu.kernelsu
 else
 KSU_PACKAGE_NAME ?= me.weishu.kernelsu.pr
 endif
-KSU_EXPECTED_SIZE ?= 0x033b
-KSU_EXPECTED_HASH ?= c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6
+# This fork ships its own manager key, so the defaults must be that certificate:
+# RSA-2048 (834-byte DER, must stay under CERT_MAX_LENGTH=1024 in manager/apk_sign.c).
+# Override on the command line if you ever re-sign the manager with another key.
+KSU_EXPECTED_SIZE ?= 0x342
+KSU_EXPECTED_HASH ?= dbd8bd34dbaec723f999dd626b5d771a133ad5f75ea278a32721c679858c8d1e
 
 $(info -- KernelSU Manager package name: $(KSU_PACKAGE_NAME))
 $(info -- KernelSU Manager signature size: $(KSU_EXPECTED_SIZE))

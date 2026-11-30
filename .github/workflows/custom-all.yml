@@ -1,0 +1,226 @@
+name: Build all (custom)
+
+# Builds everything this fork needs in one run:
+#   * kernelsu.ko for every upstream KMI (aarch64 + x86_64), built for OUR manager signature
+#   * ksuinit + ksud with those kos and ksuinit embedded
+#   * the manager APK, signed with OUR keystore (repo secrets)
+#   * one TWRP installer per KMI (ksud + that KMI's ko + the APK)
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   KEYSTORE           base64 of manager/key.jks   (base64 -w 0 key.jks)
+#   KEYSTORE_PASSWORD  keystore password
+#   KEY_ALIAS          key alias (kernelsu)
+#   KEY_PASSWORD       key password
+#
+# Without those secrets the manager would be signed with a different key than the one baked
+# into the kos, and the phone would reject it as the manager (see ICON-PATCH.md).
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------- LKMs
+  lkm:
+    uses: ./.github/workflows/build-lkm.yml
+    with:
+      package_name: me.weishu.kernelsu
+      expected_size: "0x342"
+      expected_hash: dbd8bd34dbaec723f999dd626b5d771a133ad5f75ea278a32721c679858c8d1e
+
+  # ---------------------------------------------------------------- ksuinit
+  ksuinit:
+    uses: ./.github/workflows/ksuinit.yml
+
+  # ---------------------------------------------------------------- ksud
+  ksud:
+    needs: [lkm, ksuinit]
+    uses: ./.github/workflows/ksud.yml
+    with:
+      target: aarch64-linux-android
+      pack_lkm: true
+      pack_ksuinit: true
+
+  # ---------------------------------------------------------------- manager
+  manager:
+    needs: [ksud]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./manager
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check signing secrets
+        working-directory: .
+        run: |
+          if [ -z "${{ secrets.KEYSTORE }}" ]; then
+            echo "::error::缺少仓库 secret KEYSTORE（manager/key.jks 的 base64）"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-aarch64-linux-android
+          path: ksud-bin
+
+      - name: Install libksud.so
+        working-directory: .
+        run: |
+          set -euo pipefail
+          KSUD=$(find ksud-bin -type f -name 'ksud*' | head -n 1)
+          test -n "$KSUD" || { echo "::error::没找到 ksud 产物"; exit 1; }
+          mkdir -p manager/app/src/main/jniLibs/arm64-v8a
+          cp "$KSUD" manager/app/src/main/jniLibs/arm64-v8a/libksud.so
+          chmod 644 manager/app/src/main/jniLibs/arm64-v8a/libksud.so
+          ls -l manager/app/src/main/jniLibs/arm64-v8a/libksud.so
+
+      - name: Write signing config
+        working-directory: ./manager
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.KEYSTORE }}" | base64 -d > key.jks
+          {
+            echo "KEYSTORE_FILE=key.jks"
+            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}"
+            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}"
+            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}"
+          } >> gradle.properties
+          keytool -list -keystore key.jks -storepass "${{ secrets.KEYSTORE_PASSWORD }}" -alias "${{ secrets.KEY_ALIAS }}" | grep -E "SHA256"
+
+      - name: Verify keystore matches the kos
+        working-directory: .
+        run: |
+          set -euo pipefail
+          # 内核里编的是「证书 DER 的字节数 + sha256」。这里直接从 secrets 里的 keystore
+          # 导出证书核对，避免出现「APK 用 A key 签、ko 里却是 B key」的静默错误。
+          keytool -exportcert \
+            -keystore manager/key.jks \
+            -storepass "${{ secrets.KEYSTORE_PASSWORD }}" \
+            -alias "${{ secrets.KEY_ALIAS }}" \
+            -file cert.der
+          SIZE_DEC=$(stat -c%s cert.der)
+          SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
+          HASH=$(sha256sum cert.der | awk '{print $1}')
+          echo "certificate: $SIZE_HEX ($SIZE_DEC bytes) $HASH"
+          EXPECTED_SIZE="0x342"
+          EXPECTED_HASH="dbd8bd34dbaec723f999dd626b5d771a133ad5f75ea278a32721c679858c8d1e"
+          if [ "$SIZE_HEX" != "$EXPECTED_SIZE" ] || [ "$HASH" != "$EXPECTED_HASH" ]; then
+            echo "::error::仓库 secret 里的 keystore 和 ko 里编的签名不一致"
+            echo "  ko 期望: $EXPECTED_SIZE / $EXPECTED_HASH"
+            echo "  实际:    $SIZE_HEX / $HASH"
+            echo "  要么换成 manager/key.jks，要么用新证书重编 LKM（改 expected_size/hash）"
+            exit 1
+          fi
+          echo "keystore 与 ko 编译时用的签名一致"
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Build manager
+        working-directory: ./manager
+        run: ./gradlew clean assembleRelease
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: manager-gradle
+          path: manager/app/build/outputs/apk/release/*.apk
+
+  # ---------------------------------------------------------------- TWRP + dist
+  twrp:
+    needs: [lkm, ksud, manager]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: manager-gradle
+          path: dist/apk
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-aarch64-linux-android
+          path: dist/ksud
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "*-lkm"
+          path: dist/lkm
+
+      - name: Build one TWRP installer per KMI
+        run: |
+          set -euo pipefail
+          APK=$(find dist/apk -name '*.apk' | head -n 1)
+          KSUD=$(find dist/ksud -type f -name 'ksud*' | head -n 1)
+          test -n "$APK" && test -n "$KSUD" || { echo "::error::缺 APK 或 ksud"; exit 1; }
+          chmod 755 "$KSUD"
+          mkdir -p dist/twrp
+          for dir in dist/lkm/aarch64-*-lkm; do
+            [ -d "$dir" ] || continue
+            kmi=$(basename "$dir" | sed -e 's/^aarch64-//' -e 's/-lkm$//')
+            ko=$(ls "$dir"/*_kernelsu.ko)
+            # android16-6.12 -> 6.12.
+            prefix="$(echo "$kmi" | sed -E 's/^android[0-9]+-([0-9]+\.[0-9]+)$/\1./')"
+            if [ "$prefix" = "$kmi" ]; then
+              echo "::warning::无法从 $kmi 推导内核前缀，跳过"
+              continue
+            fi
+            echo "== $kmi (uname -r 必须以 $prefix 开头) =="
+            bash tools/make-twrp-zip.sh \
+              --kmi "$kmi" --kernel-prefix "$prefix" \
+              --ko "$ko" --apk "$APK" --ksud "$KSUD" \
+              --out dist/twrp
+          done
+          ls -l dist/twrp
+
+      - name: Collect everything into dist
+        run: |
+          set -euo pipefail
+          mkdir -p dist/all
+          # 所有 KMI 的 ko（aarch64 + x86_64，保持上游命名）
+          for dir in dist/lkm/*-lkm; do
+            [ -d "$dir" ] || continue
+            arch=$(basename "$dir" | sed -E 's/-(android[0-9]+-[0-9.]+)-lkm$//')
+            kmi=$(basename "$dir" | sed -E 's/^[a-z0-9_]+-//' -e 's/-lkm$//')
+            cp "$dir"/*_kernelsu.ko "dist/all/${arch}-${kmi}_kernelsu.ko"
+          done
+          cp dist/twrp/*.zip dist/all/
+          cp dist/apk/*.apk dist/all/
+          cp "$(find dist/ksud -type f -name 'ksud*' | head -1)" dist/all/ksud-aarch64
+          # 下载后可以先 `sha256sum -c SHA256SUMS` 校验，再刷机
+          ( cd dist/all && sha256sum ./* > SHA256SUMS )
+          ls -l dist/all
+          cat dist/all/SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-all
+          path: dist/all/*
+
+  # ---------------------------------------------------------------- release (tags only)
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [twrp]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-all
+          path: dist
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*

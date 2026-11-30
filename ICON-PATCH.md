@@ -67,6 +67,7 @@
 - `manager/app/src/main/java/me/weishu/kernelsu/ui/util/module/ModuleIconFiles.kt`（模块自带图标的扫描 + root 读取 + 缓存）
 - `manager/app/src/main/java/me/weishu/kernelsu/ui/util/module/RegistryIconCache.kt`（registry 图标位图缓存 + 预取，模块页/仓库页共用）
 - `manager/app/src/main/res/drawable-nodpi/ic_module_*.png`（4 个，取自 MKSU）
+- `.github/workflows/custom-all.yml`：一键构建全部产物（见下节「GitHub Actions」）
 
 修改：
 
@@ -77,6 +78,41 @@
 - `ui/screen/module/ModuleMaterial.kt`：`ModuleList`/`ModuleItem` 传两个 map，模块名包一层 `Row` + `ModuleIcon(20.dp)`
 - `ui/screen/module/ModuleMiuix.kt`：同上（Miuix 界面）
 - `ui/screen/modulerepo/ModuleRepoScreen.kt`：`RepoModuleIcon` 增加可选 `fallback` 参数（默认 `null`，仓库页行为不变），并把图标位图改用 `RegistryIconCache`
+- `kernel/Kbuild`：`KSU_EXPECTED_SIZE/HASH` 的**默认值**改成我们的证书（`0x342` / `dbd8bd34…`）。
+  这样即使跑上游自己的 CI 或手动编内核，不用额外传参也是我们的签名；命令行仍可用同名变量覆盖。
+
+## GitHub Actions：一键构建全部产物
+
+`.github/workflows/custom-all.yml`（本 fork 新增）：
+
+| 阶段 | 产物 |
+|---|---|
+| `lkm` | 上游全部 8 个 KMI 的 `kernelsu.ko`（aarch64 + x86_64），显式传我们的 `expected_size/hash` |
+| `ksuinit` | aarch64 / x86_64 / riscv64 的 `ksuinit` |
+| `ksud` | aarch64 ksud，内嵌上面所有 ko + ksuinit |
+| `manager` | 把 ksud 放进 `jniLibs`，用仓库 secrets 的 keystore 签 APK；**并核对证书 = `0x342` / `dbd8bd34…`**（不一致直接失败） |
+| `twrp` | 每个 KMI 一个 `KernelSU_TWRP_<kmi>.zip`（ksud + 该 KMI 的 ko + APK），另出 `dist-all`（所有 ko + ksud + apk + 全部 zip） |
+| `release` | 打 `v*` tag 时把 `dist-all` 挂到 GitHub Release |
+
+触发：`workflow_dispatch`（网页手动）或推 `v*` tag。
+
+仓库 secrets（Settings → Secrets and variables → Actions）：
+
+```
+KEYSTORE           # base64 -w 0 manager/key.jks 的结果
+KEYSTORE_PASSWORD  # keystore 密码
+KEY_ALIAS          # kernelsu
+KEY_PASSWORD       # key 密码
+```
+
+注意事项：
+
+- 上游自带的 `build-manager.yml`（push 到 main/dev 触发）和 `release.yml`（推 `v*` tag 触发）也会跑。
+  只想用我们的流水线：Actions 页面把这两个 workflow **Disable**（站点设置，不改文件，不影响同步上游）。
+- 私有仓库消耗 Actions 分钟数（一次全量约 20–40 分钟）；公开仓库免费。
+- x86_64 的 ko 一并产出，但没有对应的 TWRP 包（手机用不到）；`dist-all` 里都带着。
+- 构建里没有跑 `ksud debug get-sign`（那是 aarch64 二进制，runner 上跑不了），
+  改成用 `keytool` 导出 secrets 里的证书和 `0x342` / `dbd8bd34…` 对照 —— 效果等价。
 
 ## 官方更新了怎么办
 
