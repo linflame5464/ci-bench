@@ -20,11 +20,22 @@
    `webroot/icon.png`。**任何模块都能用这条**，管理器不需要事先认识它。
    文件在 `/data/adb` 下，靠一次 root shell 扫描 + `SuFile` 读取（列表刷新时只跑一条 `ls`）。
 2. 模块**配套 App** 的图标（`PackageManager` + `AppIconCache`），只认下面那张已验证包名表；
-3. 模块仓库（registry）里该模块的 `icon`——**任何在官方 registry 里列出的模块都走这条**，
-   只用已缓存的 catalog，绝不为此单独联网；
+3. 模块仓库（registry）里该模块的 `icon`——**任何在官方 registry 里列出的模块都走这条**。
+   平时只用已缓存的 catalog；**模块页下拉刷新时会重新拉一次 catalog 并预取全部图标**（见下节）。
 4. 管理器内置的项目图标（4 个 PNG，见下）。
 
 四条都没有时**不渲染**，卡片布局不变。
+
+### 图标缓存与下拉刷新
+
+- 下拉刷新（`checkUpdate = true`）时，`ModuleViewModel` 会：重新读 catalog（`refreshModuleIcons()`，
+  网络失败自动退回缓存）→ 更新 `moduleIconUrls` → **预取全部图标位图**（`RegistryIconCache.prefetch`）
+  → 最后才更新 UI state，所以刷新后图标和列表同帧出现，不会先空一下。
+- 缓存 `RegistryIconCache`（`LruCache<URL, ImageBitmap>`，128 项）由模块页和「模块仓库」页共用。
+- **增量**：registry 的图标是内容哈希文件（内容变了 URL 就变），所以缓存键就是 URL —— 没变的 URL
+  直接命中内存、不发请求；变了的图标是新 URL，自然是一次 miss 然后下载替换。不需要手动比对/清空。
+  实测：冷启动后 okhttp 缓存 128 KB，拉一次刷新后涨到 2.2 MB（约 48 个图标），再拉一次不再增长。
+- 刷新同时也会重新扫描模块自带图标的路径（`ModuleIconFiles.discoverPaths` 那一条 root `ls`）。
 
 ### 只作为兜底的内置表（`ModuleIconCatalog`）
 
@@ -54,28 +65,54 @@
 - `manager/app/src/main/java/me/weishu/kernelsu/ui/component/ModuleIcon.kt`（来源判定 + 渲染）
 - `manager/app/src/main/java/me/weishu/kernelsu/ui/component/ModuleIconCatalog.kt`（取自 MKSU，改为兜底表）
 - `manager/app/src/main/java/me/weishu/kernelsu/ui/util/module/ModuleIconFiles.kt`（模块自带图标的扫描 + root 读取 + 缓存）
+- `manager/app/src/main/java/me/weishu/kernelsu/ui/util/module/RegistryIconCache.kt`（registry 图标位图缓存 + 预取，模块页/仓库页共用）
 - `manager/app/src/main/res/drawable-nodpi/ic_module_*.png`（4 个，取自 MKSU）
 
 修改：
 
 - `data/registry/RegistryClient.kt`：新增 `cachedCatalog()`（只读内存/磁盘缓存，不联网）
-- `data/repository/ModuleRepoRepository.kt` + `ModuleRepoRepositoryImpl.kt`：新增 `cachedModuleIcons()`
+- `data/repository/ModuleRepoRepository.kt` + `ModuleRepoRepositoryImpl.kt`：新增 `cachedModuleIcons()`、`refreshModuleIcons()`
 - `ui/screen/module/ModuleUiState.kt`：新增 `moduleIconUrls`（registry）与 `moduleIconPaths`（模块自带）
-- `ui/viewmodel/ModuleViewModel.kt`：`loadModuleList()` 里填这两个 map（`ModuleIconFiles.discoverPaths` 一次 root 扫描）
+- `ui/viewmodel/ModuleViewModel.kt`：`loadModuleList()` 里填这两个 map；`refreshIcons = true`（下拉刷新）时重拉 catalog 并预取图标
 - `ui/screen/module/ModuleMaterial.kt`：`ModuleList`/`ModuleItem` 传两个 map，模块名包一层 `Row` + `ModuleIcon(20.dp)`
 - `ui/screen/module/ModuleMiuix.kt`：同上（Miuix 界面）
-- `ui/screen/modulerepo/ModuleRepoScreen.kt`：`RepoModuleIcon` 增加可选 `fallback` 参数（默认 `null`，仓库页行为不变），供 `ModuleIcon` 做回退
+- `ui/screen/modulerepo/ModuleRepoScreen.kt`：`RepoModuleIcon` 增加可选 `fallback` 参数（默认 `null`，仓库页行为不变），并把图标位图改用 `RegistryIconCache`
 
 ## 官方更新了怎么办
 
+一条命令（fetch + 预览 + rebase）：
+
 ```powershell
-cd D:\Projects\PhoneModules\KernelSuManager\myKernelSU
-git fetch origin
-git rebase origin/main        # icon 提交会自动重放到新基线上
+cd D:\Projects\PhoneModules\KernelSuManager
+pwsh tools\sync-upstream.ps1 -Preview   # 只看上游新提交，不动工作区
+pwsh tools\sync-upstream.ps1            # 真正 rebase
 ```
 
-冲突几乎只会出现在 `ModuleMaterial.kt` / `ModuleMiuix.kt` 的模块名渲染处 ——
-按上面「改动清单」重贴即可。
+冲突几乎只会出现在这几个文件（我们的 icon 改动都在里面）：
+`ModuleMaterial.kt`、`ModuleMiuix.kt`、`ModuleUiState.kt`、`ModuleViewModel.kt`、
+`ModuleRepoScreen.kt`。处理原则：**保留上游的新代码，再把我们的 icon 改动重贴上去**
+（对照上面「改动清单」），然后 `git add` → `git rebase --continue`；想放弃就 `git rebase --abort`。
+
+rebase 完成后**必须整体重建**（管理器、ksud、ko 必须来自同一提交，否则 uapi/版本对不上）：
+
+```powershell
+pwsh tools\rebuild-all.ps1        # 3 个 ko → ksud → release APK → 3 个 TWRP 包
+```
+
+然后每台设备刷新的 ko（TWRP 包，或管理器里「直接安装」），再装新 APK。版本号自动跟着 git 走
+（`30000 + git rev-list --count`、`git describe`），不需要手改。
+
+重建后建议复核这几件事：
+
+- `ksud debug version` / 管理器首页的内核版本号 = 新的 versionCode；
+- `ksud debug get-sign <apk>` 仍是 `0x342` / `dbd8bd34…`（key 没换就不会变）；
+- 若上游改了 `kernel/manager/apk_sign.c` 的 `CERT_MAX_LENGTH`（当前 1024），确认我们的证书
+  834 字节仍小于它；
+- 若上游改了 `kernel/Kbuild` 里 `KSU_EXPECTED_*` 的默认值、或 `userspace/ksud` 的内嵌资源布局，
+  按上面「LKM 构建」和「自编 ksud」两节的命令重新跑一遍即可（脚本已经封装）。
+- `manager/key.jks`、`manager/key.properties`、`jniLibs/arm64-v8a/libksud.so`、
+  `userspace/ksud/bin/aarch64/{ksuinit,*.ko}`、`.build/`、`lkm/` 都是**不入库的本地文件**，
+  rebase 不会动它们，但换机器时要自己带走（尤其 keystore，丢了就得重刷内核）。
 
 ## 安装到手机：内核只认「官方签名」，这是硬门槛
 
@@ -210,11 +247,84 @@ packages.list 变化时重新扫描并给我们的 APK 加冕（dmesg 里能看�
 
 | 项 | 结果 |
 |---|---|
-| 内核模块 | `kernelsu` LKM 已替换，`ksud debug version` = **32745** |
-| 管理器 | `me.weishu.kernelsu` = 我们的 release APK（versionCode 32745），首页显示 **工作中 / LKM / 自定义** |
+| 内核模块 | `kernelsu` LKM 已替换，`ksud debug version` = 32745 |
+| 管理器 | `me.weishu.kernelsu` = 我们的 release APK，首页显示 **工作中 / LKM / 自定义** |
 | icon 来源 1（`webuiIcon`） | **YukiZygisk**：模块自带 `icon.png` 且 `module.prop` 写了 `webuiIcon=icon.png` → 显示 ✓ |
 | icon 来源 2（配套 App） | **HMA-OSS Zygisk** → 显示 HMA-OSS 的 App 图标 ✓ |
-| 无图标模块 | NoMount / FilterBox / CRecording / Surfing 等 → 不渲染，卡片布局不变 ✓ |
+| icon 来源 3（registry + 下拉刷新） | **CRecord Evolution** 刷新前没有图标，下拉刷新后拿到了 registry 图标 ✓ |
+| 无图标模块 | NoMount / FilterBox / Surfing 等 → 不渲染，卡片布局不变 ✓ |
+| 下拉刷新增量 | 冷启动 okhttp 缓存 128 KB → 刷新后 2.2 MB（约 48 个图标），再刷新不再增长 ✓ |
+
+## 已产出的 ko（`KernelSuManager/lkm/`）
+
+| 文件 | KMI | 说明 |
+|---|---|---|
+| `android16-6.12_kernelsu.ko` | android16-6.12 | Xiaomi 17 已刷入并验证（KernelSU 32745） |
+| `android12-5.10_kernelsu.ko` | android12-5.10 | 给第二台设备 |
+| `android14-6.1_kernelsu.ko` | android14-6.1 | 给第三台设备 |
+
+三份都带同一组 `KSU_PACKAGE_NAME=me.weishu.kernelsu` / `KSU_EXPECTED_SIZE=0x342` /
+`KSU_EXPECTED_HASH=dbd8bd34…`，可以和同一个 APK 配套使用。每个 KMI 一个构建副本
+（`.build/ksu-lkm-<kmi>/`，各 55 MB，含 `.git`）。
+
+## 自编 ksud（LKM 内嵌自己的 ko）
+
+官方 APK 里的 `libksud.so` 内嵌的是**官方** ko，所以「直接安装」和 TWRP 包刷进去的都是官方内核模块。
+要让 ksud 自带我们的 ko，必须重编它（`rust-embed` 会在编译期把 `userspace/ksud/bin/<arch>/` 打进去）。
+
+### 构建步骤（`tools/build-ksud.sh`，在 Docker 里跑）
+
+1. 把要内嵌的东西放进 `userspace/ksud/bin/aarch64/`：
+   - `android12-5.10_kernelsu.ko` / `android14-6.1_kernelsu.ko` / `android16-6.12_kernelsu.ko`（我们编的）
+   - `ksuinit`（从**官方 ksud** 里取：`ksud debug extract-binary ksuinit <path>`）
+   - `bootctl` / `busybox` / `waitsys`（仓库里本来就有）
+2. 用 `ghcr.io/cross-rs/aarch64-linux-android:main` 起容器（自带 NDK），容器内装 rustup 后
+   `cargo build --release --target aarch64-linux-android`：
+   ```powershell
+   docker run --rm -v D:/Projects/PhoneModules/KernelSuManager/myKernelSU:/src \
+     -v D:/Projects/PhoneModules/KernelSuManager/tools:/tools:ro -w /src/userspace/ksud \
+     ghcr.io/cross-rs/aarch64-linux-android:main bash /tools/build-ksud.sh
+   ```
+   产物落到 `.build/ksud-custom-aarch64`（约 4.5 MB，`llvm-strip` 后）。
+   `KSU_PACKAGE_NAME` 不设就默认 `me.weishu.kernelsu`，版本号取自 git（`ksud -V` 会显示
+   `ksud 3.3.1-66-g455079dc (uapi: 6)`）。
+3. 替换 `manager/app/src/main/jniLibs/arm64-v8a/libksud.so` 并重编 APK。x86_64/riscv64 的官方
+   ksud 已删除（它们内嵌的是官方 ko，留在包里只会造成不一致），所以 APK 现在只带 arm64。
+
+**验证内嵌是否正确**（真机）：
+
+```bash
+adb push .build/ksud-custom-aarch64 /data/local/tmp/ksud-custom
+adb shell su -c "chmod 755 /data/local/tmp/ksud-custom; /data/local/tmp/ksud-custom -V"
+adb shell su -c "/data/local/tmp/ksud-custom debug extract-binary android16-6.12_kernelsu.ko /tmp/x.ko; sha256sum /tmp/x.ko"
+```
+
+sha256 与 `lkm/android*-*_kernelsu.ko` 完全一致即为成功（已实测三份都一致）。
+`ksuinit` 同理（608096 B）。
+
+## TWRP 刷机包（`lkm/KernelSU_TWRP_<kmi>.zip`）
+
+一颗 zip 自带：我们的 `ksud`、`kernelsu.ko`（对应 KMI）、我们的 `KernelSU.apk`、`update-binary`。
+
+流程：读当前分区（**有 `init_boot` 就优先用它**，否则 `boot`）→ 备份到 `/sdcard/KernelSU_backup/`
+（留最近 3 份）→ `ksud boot-patch -b <img> -m kernelsu.ko --kmi <kmi> -o out` → 写回当前槽位 →
+重启 → 装 zip 里的 APK。
+
+安全守卫：`uname -r` 必须匹配该包的 KMI 前缀（`5.10.` / `6.1.` / `6.12.`），否则**直接中止、不写分区**；
+日志写到 `/sdcard/KernelSU_backup/ksu_twrp_<时间>.log`。
+
+生成（`tools/make-twrp-zip.ps1`，用 python zipfile 写 unix 权限位，`update-binary`/`ksud` 为 0755）：
+
+```powershell
+pwsh tools/make-twrp-zip.ps1 -Kmi android12-5.10 -KernelPrefix "5.10." `
+  -KoPath lkm/android12-5.10_kernelsu.ko `
+  -ApkPath myKernelSU/manager/app/build/outputs/apk/release/KernelSU_*_release.apk `
+  -KsudPath .build/ksud-custom-aarch64
+```
+
+> Docker 用默认位置（C 盘）：数据盘是 `C:\Users\<user>\AppData\Local\Docker\wsl\disk\docker_data.vhdx`。
+> 之前为了省 C 盘空间做过「把 vhdx 放 D 盘 + C 盘 junction 指回去」的方案，已废弃——Docker Desktop
+> 更新后不会保留这种配置，每次都要重做，不划算；现在 C 盘容量够，直接用默认位置。
 
 ## 本地构建（Windows）
 

@@ -41,6 +41,7 @@ import me.weishu.kernelsu.ui.screen.module.ModuleUiState
 import me.weishu.kernelsu.ui.util.PinyinUtil
 import me.weishu.kernelsu.ui.util.hasMagisk
 import me.weishu.kernelsu.ui.util.module.ModuleIconFiles
+import me.weishu.kernelsu.ui.util.module.RegistryIconCache
 import okhttp3.Request
 import java.text.Collator
 import java.util.Locale
@@ -235,14 +236,25 @@ class ModuleViewModel(
         ).thenBy(Collator.getInstance(Locale.getDefault()), Module::id)
     }
 
-    suspend fun loadModuleList(resort: Boolean = true) {
+    suspend fun loadModuleList(resort: Boolean = true, refreshIcons: Boolean = false) {
         val parsedModules = withContext(Dispatchers.IO) {
             repo.getModules().getOrElse {
                 Log.e(TAG, "fetchModuleList: ", it)
                 emptyList()
             }
         }
-        val moduleIconUrls = withContext(Dispatchers.IO) { registryRepo.cachedModuleIcons() }
+        // A pull-to-refresh also re-reads the registry catalog, so icons that appeared or changed
+        // since the last refresh are picked up; the plain load keeps using the cached copy.
+        val moduleIconUrls = if (refreshIcons) {
+            registryRepo.refreshModuleIcons()
+        } else {
+            withContext(Dispatchers.IO) { registryRepo.cachedModuleIcons() }
+        }
+        if (refreshIcons) {
+            // Fill the bitmap cache before the state update so refreshed icons render in one pass;
+            // unchanged icons keep their URL and are skipped.
+            RegistryIconCache.prefetch(moduleIconUrls.values)
+        }
         // Icons the modules ship themselves; one root shell call for the whole list.
         val moduleIconPaths = ModuleIconFiles.discoverPaths(parsedModules.map { it.id })
 
@@ -267,7 +279,8 @@ class ModuleViewModel(
             try {
                 val start = SystemClock.elapsedRealtime()
 
-                loadModuleList(resort)
+                // A refresh that checks for module updates also refreshes the registry icons.
+                loadModuleList(resort, refreshIcons = checkUpdate)
 
                 if (checkUpdate) syncModuleUpdateInfo(_uiState.value.modules)
 

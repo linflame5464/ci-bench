@@ -1,9 +1,7 @@
 package me.weishu.kernelsu.ui.screen.modulerepo
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
@@ -20,7 +18,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -37,7 +34,6 @@ import me.weishu.kernelsu.data.registry.ExpectedFile
 import me.weishu.kernelsu.data.registry.RegistryUrls
 import me.weishu.kernelsu.data.script.ScriptRepository
 import me.weishu.kernelsu.data.script.ScriptRunRecord
-import me.weishu.kernelsu.ksuApp
 import me.weishu.kernelsu.ui.LocalUiMode
 import me.weishu.kernelsu.ui.UiMode
 import me.weishu.kernelsu.ui.navigation3.LocalNavigator
@@ -46,10 +42,10 @@ import me.weishu.kernelsu.ui.screen.flash.FlashIt
 import me.weishu.kernelsu.ui.screen.scriptrun.ScriptRunArg
 import me.weishu.kernelsu.ui.util.DownloadManager
 import me.weishu.kernelsu.ui.util.download
+import me.weishu.kernelsu.ui.util.module.RegistryIconCache
 import me.weishu.kernelsu.ui.viewmodel.ModuleRepoDetailViewModel
 import me.weishu.kernelsu.ui.viewmodel.ModuleRepoViewModel
 import me.weishu.kernelsu.ui.viewmodel.ModuleViewModel
-import okhttp3.Request
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -236,35 +232,6 @@ fun formatFileSize(size: Long): String = when {
 fun shortHash(hash: String, head: Int = 12, tail: Int = 8): String =
     if (hash.length <= head + tail + 1) hash else hash.take(head) + "…" + hash.takeLast(tail)
 
-private const val MAX_ICON_BYTES = 512L * 1024
-private const val ICON_DECODE_PX = 192
-private val iconCache = LruCache<String, ImageBitmap>(128)
-
-private val iconClient by lazy {
-    // Icons are content-hashed registry assets: no redirects, registry origin only.
-    ksuApp.okhttpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
-}
-
-private fun loadRegistryIcon(url: String): ImageBitmap? {
-    if (!RegistryUrls.isAllowedRestrictedResource(url, RegistryUrls.DEFAULT_BASE_URL)) return null
-    return runCatching {
-        iconClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val source = resp.body.source()
-            if (source.request(MAX_ICON_BYTES + 1)) return null
-            val bytes = source.readByteArray()
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            // Bound the larger side so very wide or tall images are downsampled too.
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= ICON_DECODE_PX) sample *= 2
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-                ?.asImageBitmap()
-        }
-    }.getOrNull()?.also { iconCache.put(url, it) }
-}
-
 private sealed interface RegistryIconState {
     data object Loading : RegistryIconState
     data object Missing : RegistryIconState
@@ -274,6 +241,8 @@ private sealed interface RegistryIconState {
 /**
  * Module icon from the registry (raster formats only). Renders nothing while it loads and renders
  * [fallback] when there is no icon to show, so a caller can offer its own icon for the module.
+ *
+ * The bitmaps live in [RegistryIconCache], which the module page also refills on refresh.
  */
 @Composable
 fun RepoModuleIcon(
@@ -285,13 +254,12 @@ fun RepoModuleIcon(
     val state by produceState<RegistryIconState>(
         initialValue = when {
             url == null -> RegistryIconState.Missing
-            else -> iconCache.get(url)?.let(RegistryIconState::Loaded) ?: RegistryIconState.Loading
+            else -> RegistryIconCache.get(url)?.let(RegistryIconState::Loaded) ?: RegistryIconState.Loading
         },
         url,
     ) {
         if (url != null && value !is RegistryIconState.Loaded) {
-            value = withContext(Dispatchers.IO) { loadRegistryIcon(url) }
-                ?.let(RegistryIconState::Loaded) ?: RegistryIconState.Missing
+            value = RegistryIconCache.load(url)?.let(RegistryIconState::Loaded) ?: RegistryIconState.Missing
         }
     }
     when (val icon = state) {

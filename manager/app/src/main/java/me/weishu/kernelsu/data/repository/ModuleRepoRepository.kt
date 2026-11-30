@@ -15,6 +15,12 @@ interface ModuleRepoRepository {
     suspend fun cachedModuleIcons(): Map<String, String>
 
     /**
+     * Same map as [cachedModuleIcons], but re-reads the catalog from the network first (falling back
+     * to the cached copy on failure), so a pull-to-refresh also picks up icons the registry changed.
+     */
+    suspend fun refreshModuleIcons(): Map<String, String>
+
+    /**
      * Detail (and readme) of a module in the current index. Fails with
      * [me.weishu.kernelsu.data.registry.ModuleNotInIndexException] if it is not listed.
      */
