@@ -92,7 +92,10 @@ jobs:
             echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}"
             echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}"
           } >> gradle.properties
-          keytool -list -keystore key.jks -storepass "${{ secrets.KEYSTORE_PASSWORD }}" -alias "${{ secrets.KEY_ALIAS }}" | grep -E "SHA256"
+          # 只是打印出来便于确认；真正的核对在下一步（导出证书比 size/hash）。
+          # 注意 keytool 非 -v 输出的是 "SHA-256"，用 grep 容易踩空，这里只截取指纹区。
+          keytool -list -v -keystore key.jks -storepass "${{ secrets.KEYSTORE_PASSWORD }}" \
+            -alias "${{ secrets.KEY_ALIAS }}" | sed -n '/Certificate fingerprints/,+8p' || true
 
       - name: Verify keystore matches the kos
         working-directory: .
