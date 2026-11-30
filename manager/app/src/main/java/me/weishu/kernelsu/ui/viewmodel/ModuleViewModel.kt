@@ -40,6 +40,7 @@ import me.weishu.kernelsu.ui.screen.module.ModuleEffect
 import me.weishu.kernelsu.ui.screen.module.ModuleUiState
 import me.weishu.kernelsu.ui.util.PinyinUtil
 import me.weishu.kernelsu.ui.util.hasMagisk
+import me.weishu.kernelsu.ui.util.module.ModuleIconFiles
 import okhttp3.Request
 import java.text.Collator
 import java.util.Locale
@@ -241,11 +242,16 @@ class ModuleViewModel(
                 emptyList()
             }
         }
+        val moduleIconUrls = withContext(Dispatchers.IO) { registryRepo.cachedModuleIcons() }
+        // Icons the modules ship themselves; one root shell call for the whole list.
+        val moduleIconPaths = ModuleIconFiles.discoverPaths(parsedModules.map { it.id })
 
         withContext(Dispatchers.Main) {
             _uiState.update {
                 it.copy(
                     modules = parsedModules,
+                    moduleIconUrls = moduleIconUrls,
+                    moduleIconPaths = moduleIconPaths,
                 )
             }
             // Trigger recalculation of moduleList
