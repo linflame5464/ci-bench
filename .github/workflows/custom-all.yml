@@ -47,6 +47,27 @@ jobs:
       pack_lkm: true
       pack_ksuinit: true
 
+  # ---------------------------------------------------------------- ksud (desktop)
+  # 电脑上用的 ksud：Windows 的 ksud.exe、Linux 静态版。同样内嵌我们的 ko + ksuinit，
+  # 可以直接在 PC 上 `ksud boot-patch -b boot.img -m kernelsu.ko` 再 fastboot 刷。
+  ksud-extra:
+    needs: [lkm, ksuinit]
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-gnu
+            os: ubuntu-latest
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+    uses: ./.github/workflows/ksud-extra.yml
+    with:
+      target: ${{ matrix.target }}
+      os: ${{ matrix.os }}
+      pack_lkm: true
+      pack_ksuinit: true
+
   # ---------------------------------------------------------------- manager
   manager:
     needs: [ksud]
@@ -144,7 +165,7 @@ jobs:
 
   # ---------------------------------------------------------------- TWRP + dist
   twrp:
-    needs: [lkm, ksud, manager]
+    needs: [lkm, ksud, ksud-extra, manager]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -160,6 +181,21 @@ jobs:
         with:
           name: ksud-aarch64-linux-android
           path: dist/ksud
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-x86_64-pc-windows-gnu
+          path: dist/ksud-extra/windows-x86_64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-x86_64-unknown-linux-musl
+          path: dist/ksud-extra/linux-x86_64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-aarch64-unknown-linux-musl
+          path: dist/ksud-extra/linux-aarch64
 
       - uses: actions/download-artifact@v8
         with:
@@ -211,6 +247,10 @@ jobs:
           cp dist/twrp/*.zip dist/all/
           cp dist/apk/*.apk dist/all/
           cp "$(find dist/ksud -type f -name 'ksud*' | head -1)" dist/all/ksud-aarch64
+          # 电脑上用的 ksud（内嵌同样的 ko + ksuinit）
+          cp dist/ksud-extra/windows-x86_64/ksud.exe dist/all/ksud-windows-x86_64.exe
+          cp dist/ksud-extra/linux-x86_64/ksud dist/all/ksud-linux-x86_64
+          cp dist/ksud-extra/linux-aarch64/ksud dist/all/ksud-linux-aarch64
           # 下载后可以先 `sha256sum -c SHA256SUMS` 校验，再刷机
           ( cd dist/all && sha256sum ./* > SHA256SUMS )
           ls -l dist/all

@@ -101,6 +101,7 @@
 | `lkm` | 上游全部 8 个 KMI 的 `kernelsu.ko`（aarch64 + x86_64），显式传我们的 `expected_size/hash` |
 | `ksuinit` | aarch64 / x86_64 / riscv64 的 `ksuinit` |
 | `ksud` | aarch64 ksud，内嵌上面所有 ko + ksuinit |
+| `ksud-extra` | **电脑用的** ksud：`ksud-windows-x86_64.exe`（`x86_64-pc-windows-gnu`）、`ksud-linux-x86_64`、`ksud-linux-aarch64`（musl 静态），同样内嵌 ko + ksuinit |
 | `manager` | 把 ksud 放进 `jniLibs`，用仓库 secrets 的 keystore 签 APK；**并核对证书 = `0x342` / `dbd8bd34…`**（不一致直接失败） |
 | `twrp` | 每个 KMI 一个 `KernelSU_TWRP_<kmi>.zip`（ksud + 该 KMI 的 ko + APK），另出 `dist-all`（所有 ko + ksud + apk + 全部 zip） |
 | `release` | 打 `v*` tag 时把 `dist-all` 挂到 GitHub Release |
