@@ -26,16 +26,27 @@
 
 四条都没有时**不渲染**，卡片布局不变。
 
-### 图标缓存与下拉刷新
+### 图标缓存：**手动刷新**，列表加载不再联网
 
-- 下拉刷新（`checkUpdate = true`）时，`ModuleViewModel` 会：重新读 catalog（`refreshModuleIcons()`，
-  网络失败自动退回缓存）→ 更新 `moduleIconUrls` → **预取全部图标位图**（`RegistryIconCache.prefetch`）
-  → 最后才更新 UI state，所以刷新后图标和列表同帧出现，不会先空一下。
-- 缓存 `RegistryIconCache`（`LruCache<URL, ImageBitmap>`，128 项）由模块页和「模块仓库」页共用。
-- **增量**：registry 的图标是内容哈希文件（内容变了 URL 就变），所以缓存键就是 URL —— 没变的 URL
-  直接命中内存、不发请求；变了的图标是新 URL，自然是一次 miss 然后下载替换。不需要手动比对/清空。
-  实测：冷启动后 okhttp 缓存 128 KB，拉一次刷新后涨到 2.2 MB（约 48 个图标），再拉一次不再增长。
-- 刷新同时也会重新扫描模块自带图标的路径（`ModuleIconFiles.discoverPaths` 那一条 root `ls`）。
+早期实现是"下拉刷新顺便重拉 catalog + 预取全部图标"，结果每次刷新、安装、卸载模块都要联网，页面明显变慢。
+现在改成：
+
+- **列表加载（含下拉刷新、装/卸模块后）只读缓存**：`registryRepo.cachedModuleIcons()`（磁盘上的 catalog
+  缓存）→ 更新 `moduleIconUrls`；**不发任何网络请求**。
+- 模块页顶栏新增一个**手动按钮**（`Icons.Outlined.Image`，Material/Miuix 两个 UI 都有）：
+  `ModuleViewModel.refreshRegistryIcons()` → 重新读 catalog（网络，失败自动退回缓存）→
+  `RegistryIconCache.prefetch()` 下载变化的图标 → 更新 `moduleIconUrls` → Toast 报告
+  "已更新 N 个图标" / "已是最新" / "获取模块图标失败"。刷新期间按钮换成转圈并禁用。
+- `RegistryIconCache` 现在是**两层**：内存 `LruCache<URL, ImageBitmap>`（128 项）+ **磁盘**
+  `<cacheDir>/registry-icons/<sha256(url)>.img`。渲染走 `loadCached()`（内存 → 磁盘，永不联网），
+  所以**重启后图标照样显示**，且不需要网络。
+- **增量**：registry 的图标是内容哈希文件（内容变了 URL 就变），缓存键就是 URL —— 没变的 URL
+  直接命中、不发请求；变了的图标是新 URL，自然一次 miss 然后下载替换。
+- 拉过一次后 `adb logcat | grep refreshRegistryIcons` 会打印
+  `refreshRegistryIcons: 34 new icon(s), 38 registry urls`，可用来确认"只下载了新增的"。
+- 模块自带图标（`ModuleIconFiles.discoverPaths`，一条 root `ls`）仍是本地操作，随列表加载自动刷新。
+- 缓存版本号 `RegistryIconCache.revision`：手动刷新成功后自增，让**之前解析成"无图标"的行**
+  重新解析（URL 没变，不 bump 的话 Compose 不会重跑 `produceState`，新图标就一直不出现）。
 
 ### 只作为兜底的内置表（`ModuleIconCatalog`）
 

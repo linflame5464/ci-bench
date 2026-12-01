@@ -242,7 +242,9 @@ private sealed interface RegistryIconState {
  * Module icon from the registry (raster formats only). Renders nothing while it loads and renders
  * [fallback] when there is no icon to show, so a caller can offer its own icon for the module.
  *
- * The bitmaps live in [RegistryIconCache], which the module page also refills on refresh.
+ * The bitmaps live in [RegistryIconCache]. [network] selects where a miss may be resolved from:
+ * the registry page fetches (default), while the module page passes `false` so rendering never opens
+ * a connection -- its icons come from the memory/disk cache and are refreshed by an explicit action.
  */
 @Composable
 fun RepoModuleIcon(
@@ -250,16 +252,23 @@ fun RepoModuleIcon(
     modifier: Modifier = Modifier,
     size: Dp = 24.dp,
     fallback: (@Composable () -> Unit)? = null,
+    network: Boolean = true,
 ) {
+    // Bumped by the manual icon refresh: rows that resolved to "no icon" earlier must resolve again
+    // now that the bitmaps are in the cache (the URL itself does not change).
+    val revision = RegistryIconCache.revision
     val state by produceState<RegistryIconState>(
         initialValue = when {
             url == null -> RegistryIconState.Missing
             else -> RegistryIconCache.get(url)?.let(RegistryIconState::Loaded) ?: RegistryIconState.Loading
         },
         url,
+        network,
+        revision,
     ) {
         if (url != null && value !is RegistryIconState.Loaded) {
-            value = RegistryIconCache.load(url)?.let(RegistryIconState::Loaded) ?: RegistryIconState.Missing
+            val icon = if (network) RegistryIconCache.load(url) else RegistryIconCache.loadCached(url)
+            value = icon?.let(RegistryIconState::Loaded) ?: RegistryIconState.Missing
         }
     }
     when (val icon = state) {

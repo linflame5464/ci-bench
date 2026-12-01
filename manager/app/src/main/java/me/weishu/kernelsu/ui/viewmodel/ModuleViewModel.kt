@@ -40,6 +40,7 @@ import me.weishu.kernelsu.ui.screen.module.ModuleEffect
 import me.weishu.kernelsu.ui.screen.module.ModuleUiState
 import me.weishu.kernelsu.ui.util.PinyinUtil
 import me.weishu.kernelsu.ui.util.hasMagisk
+import me.weishu.kernelsu.ui.util.isNetworkAvailable
 import me.weishu.kernelsu.ui.util.module.ModuleIconFiles
 import me.weishu.kernelsu.ui.util.module.RegistryIconCache
 import okhttp3.Request
@@ -236,25 +237,17 @@ class ModuleViewModel(
         ).thenBy(Collator.getInstance(Locale.getDefault()), Module::id)
     }
 
-    suspend fun loadModuleList(resort: Boolean = true, refreshIcons: Boolean = false) {
+    suspend fun loadModuleList(resort: Boolean = true) {
         val parsedModules = withContext(Dispatchers.IO) {
             repo.getModules().getOrElse {
                 Log.e(TAG, "fetchModuleList: ", it)
                 emptyList()
             }
         }
-        // A pull-to-refresh also re-reads the registry catalog, so icons that appeared or changed
-        // since the last refresh are picked up; the plain load keeps using the cached copy.
-        val moduleIconUrls = if (refreshIcons) {
-            registryRepo.refreshModuleIcons()
-        } else {
-            withContext(Dispatchers.IO) { registryRepo.cachedModuleIcons() }
-        }
-        if (refreshIcons) {
-            // Fill the bitmap cache before the state update so refreshed icons render in one pass;
-            // unchanged icons keep their URL and are skipped.
-            RegistryIconCache.prefetch(moduleIconUrls.values)
-        }
+        // Registry icons come from the cached catalog only: refreshing the list (or installing and
+        // uninstalling a module) must not hit the network. The explicit "refresh icons" action is
+        // what re-fetches the catalog and the bitmaps (see refreshRegistryIcons).
+        val moduleIconUrls = withContext(Dispatchers.IO) { registryRepo.cachedModuleIcons() }
         // Icons the modules ship themselves; one root shell call for the whole list.
         val moduleIconPaths = ModuleIconFiles.discoverPaths(parsedModules.map { it.id })
 
@@ -272,6 +265,40 @@ class ModuleViewModel(
         }
     }
 
+    /**
+     * Manual "refresh module icons" action from the module page top bar: re-reads the registry
+     * catalog and downloads the icons that changed, then re-renders the list with them. This is the
+     * only place that touches the network for module icons.
+     */
+    fun refreshRegistryIcons() {
+        if (_uiState.value.isRefreshingIcons) return
+        if (!isNetworkAvailable(ksuApp)) {
+            emitEffect(ModuleEffect.Toast(ksuApp.getString(R.string.module_icons_fetch_failed)))
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingIcons = true) }
+            try {
+                val urls = withContext(Dispatchers.IO) { registryRepo.refreshModuleIcons() }
+                // Fill the bitmap cache before the state update so the new icons render in one pass.
+                val loaded = withContext(Dispatchers.IO) { RegistryIconCache.prefetch(urls.values) }
+                _uiState.update { it.copy(moduleIconUrls = urls) }
+                Log.i(TAG, "refreshRegistryIcons: $loaded new icon(s), ${urls.size} registry urls")
+                val message = if (loaded > 0) {
+                    ksuApp.getString(R.string.module_icons_updated, loaded)
+                } else {
+                    ksuApp.getString(R.string.module_icons_up_to_date)
+                }
+                emitEffect(ModuleEffect.Toast(message))
+            } catch (e: Exception) {
+                Log.e(TAG, "refreshRegistryIcons: ", e)
+                emitEffect(ModuleEffect.Toast(ksuApp.getString(R.string.module_icons_fetch_failed)))
+            } finally {
+                _uiState.update { it.copy(isRefreshingIcons = false) }
+            }
+        }
+    }
+
     fun fetchModuleList(checkUpdate: Boolean = false, resort: Boolean = true) {
         fetchJob?.cancel()
         _uiState.update { it.copy(isRefreshing = true) }
@@ -279,8 +306,7 @@ class ModuleViewModel(
             try {
                 val start = SystemClock.elapsedRealtime()
 
-                // A refresh that checks for module updates also refreshes the registry icons.
-                loadModuleList(resort, refreshIcons = checkUpdate)
+                loadModuleList(resort)
 
                 if (checkUpdate) syncModuleUpdateInfo(_uiState.value.modules)
 

@@ -57,6 +57,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
@@ -68,6 +69,7 @@ import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
@@ -290,6 +292,24 @@ fun ModulePagerMaterial(
                     }
                 },
                 actions = {
+                    // Module icons are not fetched automatically any more: this is the manual trigger
+                    // for the registry icon cache (it also re-reads the catalog).
+                    IconButton(
+                        onClick = actions.onRefreshIcons,
+                        enabled = !uiState.isRefreshingIcons,
+                    ) {
+                        if (uiState.isRefreshingIcons) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = stringResource(id = R.string.module_icons_refresh)
+                            )
+                        }
+                    }
                     var showDropdown by remember { mutableStateOf(false) }
                     IconButton(
                         onClick = { showDropdown = true }

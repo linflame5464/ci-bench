@@ -130,6 +130,8 @@ private fun CompanionOrRegistryIcon(
             modifier = modifier,
             size = size,
             fallback = fallback,
+            // module list: never fetch while rendering, only what the explicit refresh cached
+            network = false,
         )
         is CompanionApp.Found -> when (val state = rememberAppIcon(companion.info, size)) {
             is AppIconState.Loaded -> ModuleImage(state.bitmap, module.name, modifier, size)
@@ -139,6 +141,7 @@ private fun CompanionOrRegistryIcon(
                 modifier = modifier,
                 size = size,
                 fallback = fallback,
+                network = false,
             )
         }
     }

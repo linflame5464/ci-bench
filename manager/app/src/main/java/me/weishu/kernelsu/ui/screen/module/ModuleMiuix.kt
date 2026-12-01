@@ -57,6 +57,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -268,6 +269,26 @@ fun ModulePagerMiuix(
                         color = barColor,
                         title = stringResource(R.string.module),
                         actions = {
+                            // Manual trigger for the registry icon cache; the list itself never
+                            // fetches icons (see ModuleViewModel.refreshRegistryIcons).
+                            IconButton(
+                                onClick = actions.onRefreshIcons,
+                                enabled = !uiState.isRefreshingIcons,
+                            ) {
+                                if (uiState.isRefreshingIcons) {
+                                    // Miuix only ships a determinate indicator, so use the M3 one here.
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Image,
+                                        tint = colorScheme.onSurface,
+                                        contentDescription = stringResource(R.string.module_icons_refresh)
+                                    )
+                                }
+                            }
                             Box {
                                 val showTopPopup = remember { mutableStateOf(false) }
                                 IconButton(
