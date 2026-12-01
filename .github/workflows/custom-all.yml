@@ -19,6 +19,8 @@ on:
   push:
     tags:
       - "v*"
+      # 固定的滚动 tag：每次重新打（-f）或手动 dispatch 都会更新同一个 Release 的资源
+      - "nightly"
 
 permissions:
   contents: write
@@ -219,9 +221,11 @@ jobs:
           name: dist-all
           path: dist/all/*
 
-  # ---------------------------------------------------------------- release (tags only)
+  # ---------------------------------------------------------------- release
+  # 推 v* tag → 用该 tag 发正式 Release；
+  # 推 nightly tag 或手动 dispatch → 更新固定 tag `nightly` 的 Release（资源同名覆盖）。
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     needs: [twrp]
     runs-on: ubuntu-latest
     steps:
@@ -232,4 +236,44 @@ jobs:
 
       - uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'nightly' }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || 'nightly' }}
+          body: |
+            由 `Build all (custom)` 自动生成，每次更新的资源同名覆盖。
+            提交：${{ github.sha }}
+          # 固定 tag 的 nightly 用同名文件覆盖，不新增版本
+          overwrite_files: true
+          prerelease: ${{ !(github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) }}
+          make_latest: ${{ (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) && 'true' || 'false' }}
           files: dist/*
+
+  # ---------------------------------------------------------------- cleanup
+  # 只在整条流水线成功后跑：删掉本 workflow 其它已完成的 run（连同它们的 artifacts）。
+  cleanup:
+    needs: [twrp]
+    if: needs.twrp.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo
+            const current = context.runId
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              owner, repo, workflow_id: 'custom-all.yml', per_page: 100,
+            })
+            let deleted = 0
+            for (const run of runs) {
+              if (run.id === current) continue
+              if (run.status !== 'completed') continue
+              try {
+                await github.rest.actions.deleteWorkflowRun({ owner, repo, run_id: run.id })
+                deleted++
+                core.info(`deleted run ${run.id} (${run.conclusion})`)
+              } catch (e) {
+                core.warning(`delete run ${run.id} failed: ${e.message}`)
+              }
+            }
+            core.info(`cleanup done, deleted ${deleted} old run(s)`)

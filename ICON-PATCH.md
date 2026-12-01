@@ -94,7 +94,14 @@
 | `twrp` | 每个 KMI 一个 `KernelSU_TWRP_<kmi>.zip`（ksud + 该 KMI 的 ko + APK），另出 `dist-all`（所有 ko + ksud + apk + 全部 zip） |
 | `release` | 打 `v*` tag 时把 `dist-all` 挂到 GitHub Release |
 
-触发：`workflow_dispatch`（网页手动）或推 `v*` tag。
+触发：
+
+- `workflow_dispatch`：网页手动跑；跑完会**更新固定 tag `nightly` 的 Release**（资源同名覆盖，等价于"夜间构建"）。
+- 推 `v*` tag：发正式 Release（该 tag）。
+- 推 `nightly` tag（`git tag -f nightly && git push -f mine nightly`）：同上，刷新 nightly 资源。
+
+整条流水线成功后，`cleanup` job 会用 `actions: write` 删掉本 workflow 其它已完成的 run（连同 artifacts），
+只留当前这条；失败的 run 也会在下一次成功时被清掉。
 
 仓库 secrets（Settings → Secrets and variables → Actions）：
 
