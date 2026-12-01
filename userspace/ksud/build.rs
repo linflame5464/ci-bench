@@ -33,6 +33,26 @@ fn get_git_version() -> Result<(u32, String), std::io::Error> {
     Ok((version_code, version_name))
 }
 
+/// `src/installer.sh` and `src/banner` are embedded with `include_str!`, and the
+/// installer is run by `sh` on the device. A CRLF checkout (core.autocrlf on
+/// Windows) compiles a script whose first command fails at `umask 022` and every
+/// module install dies with "Failed to install module script". Refuse to ship
+/// such a binary instead of discovering it on a phone.
+fn check_embedded_scripts() {
+    for rel in ["src/installer.sh", "src/banner"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+        let bytes = fs::read(&path).expect("cannot read an embedded script");
+        assert!(
+            !bytes.contains(&b'\r'),
+            "{} contains CRLF; ksud embeds it and runs it with sh on the device, \
+             where CRLF breaks every module install (umask/`do` syntax errors). \
+             Re-checkout it with LF - see .gitattributes (*.sh eol=lf).",
+            path.display()
+        );
+        println!("cargo:rerun-if-changed={rel}");
+    }
+}
+
 fn configure_bindgen() {
     // The bindgen::Builder is the main entry point
     // to bindgen, and lets you build up options for
@@ -223,6 +243,7 @@ fn assemble_bootstrap() {
 }
 
 fn main() {
+    check_embedded_scripts();
     assemble_bootstrap();
 
     let (code, name) = match get_git_version() {
