@@ -68,6 +68,9 @@ fun checkNewVersion(): LatestVersionInfo {
                 val json = org.json.JSONObject(body)
                 val changelog = json.optString("body")
 
+                // 滚动更新时 Release 里可能同时躺着多个版本的 APK（文件名带版本号，
+                // 覆盖上传清不掉旧的），所以取 versionCode 最大的那个，而不是第一个。
+                var best = LatestVersionInfo()
                 val assets = json.getJSONArray("assets")
                 for (i in 0 until assets.length()) {
                     val asset = assets.getJSONObject(i)
@@ -80,14 +83,17 @@ fun checkNewVersion(): LatestVersionInfo {
                     // 两种都从文件名里取提交数版本号。
                     val regex = Regex("_(\\d+)-")
                     val matchResult = regex.find(name) ?: continue
-                    val versionCode = matchResult.groupValues[1].toInt()
-                    val downloadUrl = asset.getString("browser_download_url")
-
-                    return LatestVersionInfo(
-                        versionCode,
-                        downloadUrl,
-                        changelog
-                    )
+                    val versionCode = matchResult.groupValues[1].toIntOrNull() ?: continue
+                    if (versionCode > best.versionCode) {
+                        best = LatestVersionInfo(
+                            versionCode,
+                            asset.getString("browser_download_url"),
+                            changelog
+                        )
+                    }
+                }
+                if (best.versionCode > 0) {
+                    return best
                 }
 
             }
