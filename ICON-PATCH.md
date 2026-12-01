@@ -334,6 +334,35 @@ packages.list 变化时重新扫描并给我们的 APK 加冕（dmesg 里能看�
 3. 替换 `manager/app/src/main/jniLibs/arm64-v8a/libksud.so` 并重编 APK。x86_64/riscv64 的官方
    ksud 已删除（它们内嵌的是官方 ko，留在包里只会造成不一致），所以 APK 现在只带 arm64。
 
+### ⚠️ 自编 ksud 必须是 LF：CRLF 会让**所有模块安装失败**
+
+`userspace/ksud/src/installer.sh`、`src/banner` 是用 `include_str!` 编进二进制的。Windows 工作区
+（`core.autocrlf=true`）会把它们检出成 CRLF，编出来的 ksud 在设备上装任何模块都报：
+
+```
+sh: umask: line 7: illegal mode: 022
+sh: syntax error: unexpected word (expecting "do")
+Error: Failed to install module script
+```
+
+原因：CRLF 的 `umask 022\r` 被 busybox sh 当成非法 mode，`do\r` 不匹配 `do`；空行变成 `\r` 行。
+
+三处防线（都已生效）：
+
+1. `.gitattributes`：`*.sh text eol=lf`、`banner text eol=lf`；
+2. `userspace/ksud/build.rs`：编译前检查这两个文件的 CR，有就直接 panic；
+3. `tools/build-ksud.sh`：容器里 `cargo build` 之前先 `sed -i 's/\r$//'` 并断言 `CR=0`
+   （日志里会打印 `lf-check: installer.sh 12569 B, CR=0`）。
+
+**一行判据**（ksud 二进制是否干净）：
+
+```python
+assert b"umask 022\r\n" not in open("ksud", "rb").read()
+```
+
+CI 构建的 ksud 是干净的（Linux runner + LF）；只有本地 Windows 工作区 Docker 构建有风险。
+2026-12-01 曾因这个问题让设备上所有模块安装失败，用 CI 产物替换 jniLibs 后恢复。
+
 **验证内嵌是否正确**（真机）：
 
 ```bash
