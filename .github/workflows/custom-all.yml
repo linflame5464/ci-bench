@@ -234,6 +234,25 @@ jobs:
           name: dist-all
           path: dist
 
+      # 资源名带版本号（KernelSU_nightly_<code>-release.apk），overwrite 只能覆盖同名文件，
+      # 所以滚动更新前先把旧资源清空，避免 Release 里堆一堆历史版本。
+      # 正式 tag（v*）不动，那是不可变发布。
+      - name: Drop old nightly assets
+        if: github.ref_type != 'tag' || !startsWith(github.ref_name, 'v')
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo
+            try {
+              const { data } = await github.rest.repos.getReleaseByTag({ owner, repo, tag: 'nightly' })
+              for (const asset of data.assets) {
+                await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id })
+              }
+              core.info(`removed ${data.assets.length} old nightly asset(s)`)
+            } catch (e) {
+              core.info(`no existing nightly release yet (${e.status})`)
+            }
+
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'nightly' }}
