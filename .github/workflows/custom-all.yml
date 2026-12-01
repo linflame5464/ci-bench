@@ -174,14 +174,17 @@ jobs:
           mkdir -p dist/twrp
           for dir in dist/lkm/aarch64-*-lkm; do
             [ -d "$dir" ] || continue
-            kmi=$(basename "$dir" | sed -e 's/^aarch64-//' -e 's/-lkm$//')
+            # aarch64-android16-6.12-lkm -> android16-6.12（用参数展开，避免 sed 的 -e 顺序坑）
+            name=$(basename "$dir")
+            kmi=${name#aarch64-}
+            kmi=${kmi%-lkm}
             ko=$(ls "$dir"/*_kernelsu.ko)
             # android16-6.12 -> 6.12.
-            prefix="$(echo "$kmi" | sed -E 's/^android[0-9]+-([0-9]+\.[0-9]+)$/\1./')"
-            if [ "$prefix" = "$kmi" ]; then
-              echo "::warning::无法从 $kmi 推导内核前缀，跳过"
-              continue
-            fi
+            prefix="${kmi#android*-}"
+            case "$prefix" in
+              [0-9]*.[0-9]*) prefix="${prefix}." ;;
+              *) echo "::warning::无法从 $kmi 推导内核前缀，跳过"; continue ;;
+            esac
             echo "== $kmi (uname -r 必须以 $prefix 开头) =="
             bash tools/make-twrp-zip.sh \
               --kmi "$kmi" --kernel-prefix "$prefix" \
@@ -197,8 +200,10 @@ jobs:
           # 所有 KMI 的 ko（aarch64 + x86_64，保持上游命名）
           for dir in dist/lkm/*-lkm; do
             [ -d "$dir" ] || continue
-            arch=$(basename "$dir" | sed -E 's/-(android[0-9]+-[0-9.]+)-lkm$//')
-            kmi=$(basename "$dir" | sed -E 's/^[a-z0-9_]+-//' -e 's/-lkm$//')
+            name=$(basename "$dir")          # 形如 aarch64-android16-6.12-lkm
+            arch=${name%%-android*}          # aarch64 / x86_64
+            kmi=${name#*-}                   # android16-6.12-lkm
+            kmi=${kmi%-lkm}                  # android16-6.12
             cp "$dir"/*_kernelsu.ko "dist/all/${arch}-${kmi}_kernelsu.ko"
           done
           cp dist/twrp/*.zip dist/all/
