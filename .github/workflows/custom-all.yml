@@ -109,7 +109,8 @@ jobs:
             -alias "${{ secrets.KEY_ALIAS }}" \
             -file cert.der
           SIZE_DEC=$(stat -c%s cert.der)
-          SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
+          # 不要用 %04x：那会得到 0x0342，和 Kbuild 里的 0x342 字符串不等
+          SIZE_HEX=$(printf '0x%x' "$SIZE_DEC")
           HASH=$(sha256sum cert.der | awk '{print $1}')
           echo "certificate: $SIZE_HEX ($SIZE_DEC bytes) $HASH"
           EXPECTED_SIZE="0x342"
