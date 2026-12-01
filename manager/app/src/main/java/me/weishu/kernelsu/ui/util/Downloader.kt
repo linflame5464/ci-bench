@@ -53,7 +53,9 @@ internal suspend fun isDownloadAvailable(uri: Uri): Boolean = withContext(Dispat
 
 fun checkNewVersion(): LatestVersionInfo {
     if (!isNetworkAvailable(ksuApp)) return LatestVersionInfo()
-    val url = "https://api.github.com/repos/tiann/KernelSU/releases/latest"
+    // 这个 fork 的构建由自己的 CI 发在固定 tag `nightly` 上；不能用 releases/latest ——
+    // 那是"最新正式版"，nightly 标记为 prerelease，永远拿不到。
+    val url = "https://api.github.com/repos/linflame5464/ci-bench/releases/tags/nightly"
     // default null value if failed
     val defaultValue = LatestVersionInfo()
     runCatching {
@@ -74,10 +76,11 @@ fun checkNewVersion(): LatestVersionInfo {
                         continue
                     }
 
-                    val regex = Regex("v(.+?)_(\\d+)-")
+                    // 形如 KernelSU_nightly_32753-release.apk（官方是 KernelSU_v3.3.1_32744-release.apk），
+                    // 两种都从文件名里取提交数版本号。
+                    val regex = Regex("_(\\d+)-")
                     val matchResult = regex.find(name) ?: continue
-                    matchResult.groupValues[1]
-                    val versionCode = matchResult.groupValues[2].toInt()
+                    val versionCode = matchResult.groupValues[1].toInt()
                     val downloadUrl = asset.getString("browser_download_url")
 
                     return LatestVersionInfo(
