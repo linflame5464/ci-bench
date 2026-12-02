@@ -388,11 +388,32 @@ sha256 与 `lkm/android*-*_kernelsu.ko` 完全一致即为成功（已实测三�
 
 ## TWRP 刷机包（`lkm/KernelSU_TWRP_<kmi>.zip`）
 
-一颗 zip 自带：我们的 `ksud`、`kernelsu.ko`（对应 KMI）、我们的 `KernelSU.apk`、`update-binary`。
+一颗 zip 自带：我们的 `ksud`、`kernelsu.ko`（对应 KMI，**仅兜底**）、我们的 `KernelSU.apk`、`update-binary`。
 
 流程：读当前分区（**有 `init_boot` 就优先用它**，否则 `boot`）→ 备份到 `/sdcard/KernelSU_backup/`
-（留最近 3 份）→ `ksud boot-patch -b <img> -m kernelsu.ko --kmi <kmi> -o out` → 写回当前槽位 →
-重启 → 装 zip 里的 APK。
+（留最近 3 份）→ `ksud boot-patch -b <img> --kmi <kmi> -o out`（用 ksud **内置**的 ko；内置里没有
+这个 KMI 时才回退 `-m kernelsu.ko`）→ 写回当前槽位 → 重启 → 装 zip 里的 APK。
+
+### ⚠️ 为什么不要传 `-m`：管理器首页的「自定义」标记
+
+`boot_patch.rs:683`：
+
+```rust
+let bundled_lkm = (!no_install).then_some(kmod.is_none());
+```
+
+也就是 **`bundled=1` 只在"用 ksud 内置 ko"时写入**。内核 `init.c` 把它当模块参数
+（`module_param_named(bundled, ...)`），`dispatch.c` 再把 `KSU_GET_INFO_FLAG_BUNDLED` 报给管理器；
+管理器 `HomeUiState.showCustomLkmBadge = lkmMode && !isLkmBundled` → **不带 BUNDLED 就显示「自定义」**。
+
+| 刷入方式 | bunded | 首页标记 |
+|---|---|---|
+| 管理器「直接安装」（不选 ko） | 1 | 无 |
+| TWRP 包 / PC 上 `ksud boot-patch -m <ko>` | 0 | **自定义** |
+| PC 上 `ksud boot-patch`（不传 `-m`） | 1 | 无 |
+
+所以 TWRP 的 `update-binary` 和 PC 上的用法都**不要传 `-m`**；包里的 `kernelsu.ko` 只在
+"内置 ko 没有该 KMI" 时才会被用到（那时才会出现「自定义」，属于预期）。
 
 安全守卫：`uname -r` 必须匹配该包的 KMI 前缀（`5.10.` / `6.1.` / `6.12.`），否则**直接中止、不写分区**；
 日志写到 `/sdcard/KernelSU_backup/ksu_twrp_<时间>.log`。

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a TWRP-flashable KernelSU installer for one KMI (Linux/macOS; CI uses this).
 #
-# The zip carries: ksud, our kernelsu.ko (passed to ksud with -m), our manager APK and an
+# The zip carries: ksud (with our ko built in), our kernelsu.ko (fallback only), our manager APK and an
 # update-binary that reads the current boot/init_boot, backs it up, patches it with our ko,
 # writes it back to the active slot, and keeps a log on /sdcard.
 #
@@ -159,9 +159,17 @@ if ! dd if="$BLOCK" of="$BOOT" bs=1048576 2>/dev/null; then
 fi
 ui_print "Image size: $(du -h "$BOOT" 2>/dev/null | cut -f1)"
 PATCH_LOG="$TMP_DIR/patch.log"
-"$TMP_DIR/ksud" boot-patch -b "$BOOT" -m "$TMP_DIR/kernelsu.ko" --kmi "$KMI" \
+# 先用 ksud **内置**的 ko（和管理器「直接安装」同一条路）：只有内置 ko 才写 bundled=1，
+# 管理器首页才不会打上「自定义」标记。内置里没有这个 KMI 时，才回退到 zip 里带的 kernelsu.ko。
+"$TMP_DIR/ksud" boot-patch -b "$BOOT" --kmi "$KMI" \
     -o "$TMP_DIR/out" --out-name "patched_$PART.img" >"$PATCH_LOG" 2>&1
 RC=$?
+if [ $RC -ne 0 ] || [ ! -s "$TMP_DIR/out/patched_$PART.img" ]; then
+    ui_print "内置 ko 不适用，回退到包内 kernelsu.ko"
+    "$TMP_DIR/ksud" boot-patch -b "$BOOT" -m "$TMP_DIR/kernelsu.ko" --kmi "$KMI" \
+        -o "$TMP_DIR/out" --out-name "patched_$PART.img" >"$PATCH_LOG" 2>&1
+    RC=$?
+fi
 while IFS= read -r line; do
     [ -n "$line" ] && ui_print "$line"
 done < "$PATCH_LOG"
@@ -199,8 +207,8 @@ KernelSU TWRP installer (custom build)
 =====================================
 
 KMI: $KMI
-ksud: custom aarch64 ksud (embedded LKM = our kernelsu.ko)
-payload: kernelsu.ko (our signature hash / package name), KernelSU.apk (our manager)
+ksud: custom aarch64 ksud (ko built in; kernelsu.ko is only a fallback)
+payload: kernelsu.ko (fallback), KernelSU.apk (our manager)
 
 How it works
 ------------
