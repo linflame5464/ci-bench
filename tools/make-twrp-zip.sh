@@ -103,22 +103,44 @@ case "$KVER" in
         ;;
 esac
 
-# 2) 目标分区：有 init_boot 就用 init_boot（GKI 的 LKM 放 ramdisk），否则 boot
+# 2) 目标分区 + 槽位
+#    规则和 ksud 的 boot_patch 保持一致（userspace/ksud/src/boot_patch.rs:227-243）：
+#      KMI=android12-*      → boot（GKI 5.10 时代还没有 init_boot）
+#      其它且存在 init_boot → init_boot（GKI 的 LKM 放 init_boot 的 ramdisk）
+#      否则                 → boot
 ui_print "[2/6] 查找目标分区..."
-SLOT=$(getprop ro.boot.slot_suffix)
+SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null)
+if [ -z "$SLOT" ]; then
+    # TWRP 里有时 property 不全，退回内核 cmdline
+    SLOT=$(tr ' ' '\n' < /proc/cmdline 2>/dev/null | sed -n 's/^androidboot\.slot_suffix=//p' | head -1)
+fi
+if [ -z "$SLOT" ]; then
+    s=$(getprop ro.boot.slot 2>/dev/null)
+    [ -n "$s" ] && SLOT="_$s"
+fi
+
+case "$KMI" in
+    android12-*) PART_ORDER="boot" ;;
+    *)           PART_ORDER="init_boot boot" ;;
+esac
+
 BLOCK=""
 PART=""
-for cand in init_boot boot; do
-    for base in /dev/block/by-name /dev/block/bootdevice/by-name /dev/block/platform/soc/by-name /dev/block/platform/soc/1d84000.ufshc/by-name; do
-        if [ -b "$base/${cand}${SLOT}" ]; then
-            BLOCK="$base/${cand}${SLOT}"
-            PART="$cand"
-            break 2
-        fi
+for cand in $PART_ORDER; do
+    for base in /dev/block/by-name /dev/block/bootdevice/by-name /dev/block/platform/*/by-name /dev/block/platform/*/*/by-name; do
+        [ -d "$base" ] || continue
+        for name in "${cand}${SLOT}" "$cand"; do
+            if [ -b "$base/$name" ]; then
+                BLOCK="$base/$name"
+                PART="$cand"
+                break 3
+            fi
+        done
     done
 done
 if [ -z "$BLOCK" ]; then
-    ui_print "未找到 boot/init_boot 分区"
+    ui_print "未找到 boot/init_boot 分区（slot=${SLOT:-none}）"
+    ui_print "TWRP 可能没导出 ro.boot.slot_suffix，或分区名不同；已中止，未写入"
     exit 1
 fi
 ui_print "Slot: ${SLOT:-none}"
@@ -178,6 +200,11 @@ if [ $RC -ne 0 ] || [ ! -s "$TMP_DIR/out/patched_$PART.img" ]; then
     exit 1
 fi
 ui_print "Patched size: $(du -h "$TMP_DIR/out/patched_$PART.img" 2>/dev/null | cut -f1)"
+# 打完的镜像必须和原图不同，否则说明只会写回原样（比如 ksud 没真正改 ramdisk）
+if cmp -s "$BOOT" "$TMP_DIR/out/patched_$PART.img" 2>/dev/null; then
+    ui_print "补丁后镜像与原始镜像完全相同，异常，已中止（未写入分区）"
+    exit 1
+fi
 
 # 6) 写回
 ui_print "[6/6] 写回 $PART 分区..."

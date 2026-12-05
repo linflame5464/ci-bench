@@ -390,9 +390,33 @@ sha256 与 `lkm/android*-*_kernelsu.ko` 完全一致即为成功（已实测三�
 
 一颗 zip 自带：我们的 `ksud`、`kernelsu.ko`（对应 KMI，**仅兜底**）、我们的 `KernelSU.apk`、`update-binary`。
 
-流程：读当前分区（**有 `init_boot` 就优先用它**，否则 `boot`）→ 备份到 `/sdcard/KernelSU_backup/`
+流程：按下面的规则选目标分区（**有 `init_boot` 的机器选 `init_boot`，`android12-*` 除外**）→ 备份到 `/sdcard/KernelSU_backup/`
 （留最近 3 份）→ `ksud boot-patch -b <img> --kmi <kmi> -o out`（用 ksud **内置**的 ko；内置里没有
 这个 KMI 时才回退 `-m kernelsu.ko`）→ 写回当前槽位 → 重启 → 装 zip 里的 APK。
+
+### 目标分区怎么选（新设备 / init_boot / A/B）
+
+规则和 ksud 自己的 `boot_patch.rs:227-243` 对齐，避免"有 init_boot 的机器被刷到 boot"：
+
+| 条件 | 目标分区 |
+|---|---|
+| `KMI=android12-*` | **`boot`**（GKI 5.10 时代还没有 init_boot，ksud 里是 `skip_init_boot`） |
+| 其它 KMI 且 `init_boot<slot>` 存在 | **`init_boot`**（LKM 放 init_boot 的 ramdisk，`ksuinit` 接管 init） |
+| 其它情况 | `boot` |
+
+槽位探测有三级回退（TWRP 里经常拿不到 property）：
+
+1. `getprop ro.boot.slot_suffix`（标准做法）
+2. `/proc/cmdline` 里的 `androidboot.slot_suffix=`（TWRP 拿不到 property 时）
+3. `getprop ro.boot.slot` → 前面补 `_`
+
+分区路径依次尝试 `/dev/block/by-name`、`/dev/block/bootdevice/by-name`、
+`/dev/block/platform/*/by-name`、`/dev/block/platform/*/*/by-name`（TWRP 里常见后两种），
+每个路径先试 `名字+slot`，再试不带后缀的名字。都找不到就**中止且不写分区**，日志里会打印
+`slot` 和找过的名字。
+
+写回前还有一道保险：`cmp` 比较"补丁后镜像"和"原始镜像"，**完全相同就中止**（说明 ksud
+根本没改到 ramdisk，写回去等于没装，还会顶掉 slot 里的其它东西）。
 
 ### ⚠️ 为什么不要传 `-m`：管理器首页的「自定义」标记
 
