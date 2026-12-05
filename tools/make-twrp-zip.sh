@@ -124,6 +124,19 @@ case "$KMI" in
     *)           PART_ORDER="init_boot boot" ;;
 esac
 
+# 移植内核后布局可能和上面的自动判断不一致（例如设备有 init_boot，但 ramdisk 仍在 boot）。
+# 此时把 boot 或 init_boot 写进 /sdcard/KernelSU_part 即可强制指定。
+FORCE_PART=""
+if [ -f /sdcard/KernelSU_part ]; then
+    FORCE_PART=$(tr -d ' \t\r\n' < /sdcard/KernelSU_part 2>/dev/null)
+fi
+case "$FORCE_PART" in
+    boot|init_boot)
+        ui_print "强制目标分区: $FORCE_PART（来自 /sdcard/KernelSU_part）"
+        PART_ORDER="$FORCE_PART"
+        ;;
+esac
+
 BLOCK=""
 PART=""
 for cand in $PART_ORDER; do
@@ -239,9 +252,16 @@ payload: kernelsu.ko (fallback), KernelSU.apk (our manager)
 
 How it works
 ------------
-update-binary reads boot (or init_boot when present), backs it up to
-/sdcard/KernelSU_backup/, runs 'ksud boot-patch -m kernelsu.ko' on it, then writes the
-patched image back to the active slot. No pre-patched image is shipped.
+update-binary picks the target partition the same way ksud does: android12-* uses boot,
+other KMIs use init_boot when it exists, otherwise boot. The slot comes from
+ro.boot.slot_suffix, then /proc/cmdline, then ro.boot.slot. The image is backed up to
+/sdcard/KernelSU_backup/ and patched with `ksud boot-patch` (built-in ko first, packaged
+kernelsu.ko only as a fallback), then written back to the active slot.
+
+Forcing the partition
+---------------------
+If a ported kernel keeps the ramdisk somewhere the rule above does not expect, put
+boot or init_boot (one word) into /sdcard/KernelSU_part and flash again.
 
 After flashing
 --------------
