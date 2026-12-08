@@ -57,6 +57,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
@@ -68,6 +69,7 @@ import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
@@ -130,6 +132,7 @@ import me.weishu.kernelsu.R
 import me.weishu.kernelsu.data.model.Module
 import me.weishu.kernelsu.data.model.ModuleUpdateInfo
 import me.weishu.kernelsu.data.repository.isSoftRebootPreferred
+import me.weishu.kernelsu.ui.component.ModuleIcon
 import me.weishu.kernelsu.ui.component.ObserveAsEvents
 import me.weishu.kernelsu.ui.component.ScrollToTopOnChange
 import me.weishu.kernelsu.ui.component.dialog.rememberConfirmDialog
@@ -289,6 +292,24 @@ fun ModulePagerMaterial(
                     }
                 },
                 actions = {
+                    // Module icons are not fetched automatically any more: this is the manual trigger
+                    // for the registry icon cache (it also re-reads the catalog).
+                    IconButton(
+                        onClick = actions.onRefreshIcons,
+                        enabled = !uiState.isRefreshingIcons,
+                    ) {
+                        if (uiState.isRefreshingIcons) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = stringResource(id = R.string.module_icons_refresh)
+                            )
+                        }
+                    }
                     var showDropdown by remember { mutableStateOf(false) }
                     IconButton(
                         onClick = { showDropdown = true }
@@ -352,6 +373,8 @@ fun ModulePagerMaterial(
                         listState = searchListState,
                         displayModules = uiState.searchResults,
                         updateInfoMap = uiState.updateInfo,
+                        moduleIconUrls = uiState.moduleIconUrls,
+                        moduleIconPaths = uiState.moduleIconPaths,
                         actions = actions,
                         onModuleAddShortcut = { module, type -> onModuleAddShortcut(module, type) },
                         closeSearch = closeSearch,
@@ -457,6 +480,8 @@ fun ModulePagerMaterial(
                 listState = listState,
                 displayModules = uiState.moduleList,
                 updateInfoMap = uiState.updateInfo,
+                moduleIconUrls = uiState.moduleIconUrls,
+                moduleIconPaths = uiState.moduleIconPaths,
                 actions = actions,
                 onModuleAddShortcut = { module, type -> onModuleAddShortcut(module, type) },
             )
@@ -486,6 +511,8 @@ private fun ModuleList(
     listState: LazyListState = rememberLazyListState(),
     displayModules: List<Module>,
     updateInfoMap: Map<String, ModuleUpdateInfo>,
+    moduleIconUrls: Map<String, String>,
+    moduleIconPaths: Map<String, String>,
     actions: ModuleActions,
     onModuleAddShortcut: (Module, ShortcutType) -> Unit,
     closeSearch: () -> Unit = {},
@@ -508,6 +535,8 @@ private fun ModuleList(
             ModuleItem(
                 module = module,
                 updateUrl = moduleUpdateInfo.downloadUrl,
+                repoIconUrl = moduleIconUrls[module.id],
+                localIconPath = moduleIconPaths[module.id],
                 onUninstallClicked = {
                     if (module.remove) {
                         actions.onUndoUninstallModule(module)
@@ -697,6 +726,8 @@ private fun ModuleShortcutSheet(
 private fun ModuleItem(
     module: Module,
     updateUrl: String,
+    repoIconUrl: String?,
+    localIconPath: String?,
     onUninstallClicked: () -> Unit,
     onCheckChanged: (Boolean) -> Unit,
     onUpdate: () -> Unit,
@@ -741,13 +772,25 @@ private fun ModuleItem(
                 Column(
                     modifier = Modifier.fillMaxWidth(0.8f)
                 ) {
-                    Text(
-                        text = module.name,
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.titleMedium,
-                        lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
-                        textDecoration = textDecoration,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ModuleIcon(
+                            module = module,
+                            repoIconUrl = repoIconUrl,
+                            localIconPath = localIconPath,
+                            size = 20.dp,
+                        )
+                        Text(
+                            text = module.name,
+                            modifier = Modifier.weight(1f, fill = false),
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleMedium,
+                            lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
+                            textDecoration = textDecoration,
+                        )
+                    }
 
                     Text(
                         text = "$moduleVersion: ${module.version}",
