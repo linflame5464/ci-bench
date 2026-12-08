@@ -1,1 +1,8 @@
 *.bat eol=crlf
+
+# Shell scripts are embedded into ksud with include_str! and executed on the
+# device: a CRLF checkout (core.autocrlf on Windows) compiles a broken
+# installer (`umask 022\r` -> "illegal mode: 022") and every module install
+# fails. Keep them LF in the working tree on every platform.
+*.sh text eol=lf
+banner text eol=lf
