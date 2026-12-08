@@ -1,0 +1,338 @@
+name: Build all (custom)
+
+# Builds everything this fork needs in one run:
+#   * kernelsu.ko for every upstream KMI (aarch64 + x86_64), built for OUR manager signature
+#   * ksuinit + ksud with those kos and ksuinit embedded
+#   * the manager APK, signed with OUR keystore (repo secrets)
+#   * one TWRP installer per KMI (ksud + that KMI's ko + the APK)
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   KEYSTORE           base64 of manager/key.jks   (base64 -w 0 key.jks)
+#   KEYSTORE_PASSWORD  keystore password
+#   KEY_ALIAS          key alias (kernelsu)
+#   KEY_PASSWORD       key password
+#
+# Without those secrets the manager would be signed with a different key than the one baked
+# into the kos, and the phone would reject it as the manager (see ICON-PATCH.md).
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+      # 固定的滚动 tag：每次重新打（-f）或手动 dispatch 都会更新同一个 Release 的资源
+      - "nightly"
+
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------- LKMs
+  lkm:
+    uses: ./.github/workflows/build-lkm.yml
+    with:
+      package_name: me.weishu.kernelsu
+      expected_size: "0x342"
+      expected_hash: dbd8bd34dbaec723f999dd626b5d771a133ad5f75ea278a32721c679858c8d1e
+
+  # ---------------------------------------------------------------- ksuinit
+  ksuinit:
+    uses: ./.github/workflows/ksuinit.yml
+
+  # ---------------------------------------------------------------- ksud
+  ksud:
+    needs: [lkm, ksuinit]
+    uses: ./.github/workflows/ksud.yml
+    with:
+      target: aarch64-linux-android
+      pack_lkm: true
+      pack_ksuinit: true
+
+  # ---------------------------------------------------------------- ksud (desktop)
+  # 电脑上用的 ksud：Windows 的 ksud.exe、Linux 静态版。同样内嵌我们的 ko + ksuinit，
+  # 可以直接在 PC 上 `ksud boot-patch -b boot.img -m kernelsu.ko` 再 fastboot 刷。
+  ksud-extra:
+    needs: [lkm, ksuinit]
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-gnu
+            os: ubuntu-latest
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+    uses: ./.github/workflows/ksud-extra.yml
+    with:
+      target: ${{ matrix.target }}
+      os: ${{ matrix.os }}
+      pack_lkm: true
+      pack_ksuinit: true
+
+  # ---------------------------------------------------------------- manager
+  manager:
+    needs: [ksud]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./manager
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check signing secrets
+        working-directory: .
+        run: |
+          if [ -z "${{ secrets.KEYSTORE }}" ]; then
+            echo "::error::缺少仓库 secret KEYSTORE（manager/key.jks 的 base64）"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-aarch64-linux-android
+          path: ksud-bin
+
+      - name: Install libksud.so
+        working-directory: .
+        run: |
+          set -euo pipefail
+          KSUD=$(find ksud-bin -type f -name 'ksud*' | head -n 1)
+          test -n "$KSUD" || { echo "::error::没找到 ksud 产物"; exit 1; }
+          mkdir -p manager/app/src/main/jniLibs/arm64-v8a
+          cp "$KSUD" manager/app/src/main/jniLibs/arm64-v8a/libksud.so
+          chmod 644 manager/app/src/main/jniLibs/arm64-v8a/libksud.so
+          ls -l manager/app/src/main/jniLibs/arm64-v8a/libksud.so
+
+      - name: Write signing config
+        working-directory: ./manager
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.KEYSTORE }}" | base64 -d > key.jks
+          {
+            echo "KEYSTORE_FILE=key.jks"
+            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}"
+            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}"
+            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}"
+          } >> gradle.properties
+          # 只是打印出来便于确认；真正的核对在下一步（导出证书比 size/hash）。
+          # 注意 keytool 非 -v 输出的是 "SHA-256"，用 grep 容易踩空，这里只截取指纹区。
+          keytool -list -v -keystore key.jks -storepass "${{ secrets.KEYSTORE_PASSWORD }}" \
+            -alias "${{ secrets.KEY_ALIAS }}" | sed -n '/Certificate fingerprints/,+8p' || true
+
+      - name: Verify keystore matches the kos
+        working-directory: .
+        run: |
+          set -euo pipefail
+          # 内核里编的是「证书 DER 的字节数 + sha256」。这里直接从 secrets 里的 keystore
+          # 导出证书核对，避免出现「APK 用 A key 签、ko 里却是 B key」的静默错误。
+          keytool -exportcert \
+            -keystore manager/key.jks \
+            -storepass "${{ secrets.KEYSTORE_PASSWORD }}" \
+            -alias "${{ secrets.KEY_ALIAS }}" \
+            -file cert.der
+          SIZE_DEC=$(stat -c%s cert.der)
+          # 不要用 %04x：那会得到 0x0342，和 Kbuild 里的 0x342 字符串不等
+          SIZE_HEX=$(printf '0x%x' "$SIZE_DEC")
+          HASH=$(sha256sum cert.der | awk '{print $1}')
+          echo "certificate: $SIZE_HEX ($SIZE_DEC bytes) $HASH"
+          EXPECTED_SIZE="0x342"
+          EXPECTED_HASH="dbd8bd34dbaec723f999dd626b5d771a133ad5f75ea278a32721c679858c8d1e"
+          if [ "$SIZE_HEX" != "$EXPECTED_SIZE" ] || [ "$HASH" != "$EXPECTED_HASH" ]; then
+            echo "::error::仓库 secret 里的 keystore 和 ko 里编的签名不一致"
+            echo "  ko 期望: $EXPECTED_SIZE / $EXPECTED_HASH"
+            echo "  实际:    $SIZE_HEX / $HASH"
+            echo "  要么换成 manager/key.jks，要么用新证书重编 LKM（改 expected_size/hash）"
+            exit 1
+          fi
+          echo "keystore 与 ko 编译时用的签名一致"
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Build manager
+        working-directory: ./manager
+        run: ./gradlew clean assembleRelease
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: manager-gradle
+          path: manager/app/build/outputs/apk/release/*.apk
+
+  # ---------------------------------------------------------------- TWRP + dist
+  twrp:
+    needs: [lkm, ksud, ksud-extra, manager]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: manager-gradle
+          path: dist/apk
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-aarch64-linux-android
+          path: dist/ksud
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-x86_64-pc-windows-gnu
+          path: dist/ksud-extra/windows-x86_64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-x86_64-unknown-linux-musl
+          path: dist/ksud-extra/linux-x86_64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksud-aarch64-unknown-linux-musl
+          path: dist/ksud-extra/linux-aarch64
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "*-lkm"
+          path: dist/lkm
+
+      - name: Build one TWRP installer per KMI
+        run: |
+          set -euo pipefail
+          APK=$(find dist/apk -name '*.apk' | head -n 1)
+          KSUD=$(find dist/ksud -type f -name 'ksud*' | head -n 1)
+          test -n "$APK" && test -n "$KSUD" || { echo "::error::缺 APK 或 ksud"; exit 1; }
+          chmod 755 "$KSUD"
+          mkdir -p dist/twrp
+          for dir in dist/lkm/aarch64-*-lkm; do
+            [ -d "$dir" ] || continue
+            # aarch64-android16-6.12-lkm -> android16-6.12（用参数展开，避免 sed 的 -e 顺序坑）
+            name=$(basename "$dir")
+            kmi=${name#aarch64-}
+            kmi=${kmi%-lkm}
+            ko=$(ls "$dir"/*_kernelsu.ko)
+            # android16-6.12 -> 6.12.
+            prefix="${kmi#android*-}"
+            case "$prefix" in
+              [0-9]*.[0-9]*) prefix="${prefix}." ;;
+              *) echo "::warning::无法从 $kmi 推导内核前缀，跳过"; continue ;;
+            esac
+            echo "== $kmi (uname -r 必须以 $prefix 开头) =="
+            bash tools/make-twrp-zip.sh \
+              --kmi "$kmi" --kernel-prefix "$prefix" \
+              --ko "$ko" --apk "$APK" --ksud "$KSUD" \
+              --out dist/twrp
+          done
+          ls -l dist/twrp
+
+      - name: Collect everything into dist
+        run: |
+          set -euo pipefail
+          mkdir -p dist/all
+          # 所有 KMI 的 ko（aarch64 + x86_64，保持上游命名）
+          for dir in dist/lkm/*-lkm; do
+            [ -d "$dir" ] || continue
+            name=$(basename "$dir")          # 形如 aarch64-android16-6.12-lkm
+            arch=${name%%-android*}          # aarch64 / x86_64
+            kmi=${name#*-}                   # android16-6.12-lkm
+            kmi=${kmi%-lkm}                  # android16-6.12
+            cp "$dir"/*_kernelsu.ko "dist/all/${arch}-${kmi}_kernelsu.ko"
+          done
+          cp dist/twrp/*.zip dist/all/
+          cp dist/apk/*.apk dist/all/
+          cp "$(find dist/ksud -type f -name 'ksud*' | head -1)" dist/all/ksud-aarch64
+          # 电脑上用的 ksud（内嵌同样的 ko + ksuinit）
+          cp dist/ksud-extra/windows-x86_64/ksud.exe dist/all/ksud-windows-x86_64.exe
+          cp dist/ksud-extra/linux-x86_64/ksud dist/all/ksud-linux-x86_64
+          cp dist/ksud-extra/linux-aarch64/ksud dist/all/ksud-linux-aarch64
+          # 下载后可以先 `sha256sum -c SHA256SUMS` 校验，再刷机
+          ( cd dist/all && sha256sum ./* > SHA256SUMS )
+          ls -l dist/all
+          cat dist/all/SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-all
+          path: dist/all/*
+
+  # ---------------------------------------------------------------- release
+  # 推 v* tag → 用该 tag 发正式 Release；
+  # 推 nightly tag 或手动 dispatch → 更新固定 tag `nightly` 的 Release（资源同名覆盖）。
+  release:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    needs: [twrp]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-all
+          path: dist
+
+      # 资源名带版本号（KernelSU_nightly_<code>-release.apk），overwrite 只能覆盖同名文件，
+      # 所以滚动更新前先把旧资源清空，避免 Release 里堆一堆历史版本。
+      # 正式 tag（v*）不动，那是不可变发布。
+      - name: Drop old nightly assets
+        if: github.ref_type != 'tag' || !startsWith(github.ref_name, 'v')
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo
+            try {
+              const { data } = await github.rest.repos.getReleaseByTag({ owner, repo, tag: 'nightly' })
+              for (const asset of data.assets) {
+                await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id })
+              }
+              core.info(`removed ${data.assets.length} old nightly asset(s)`)
+            } catch (e) {
+              core.info(`no existing nightly release yet (${e.status})`)
+            }
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'nightly' }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || 'nightly' }}
+          body: |
+            由 `Build all (custom)` 自动生成，每次更新的资源同名覆盖。
+            提交：${{ github.sha }}
+          # 固定 tag 的 nightly 用同名文件覆盖，不新增版本
+          overwrite_files: true
+          prerelease: ${{ !(github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) }}
+          make_latest: ${{ (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) && 'true' || 'false' }}
+          files: dist/*
+
+  # ---------------------------------------------------------------- cleanup
+  # 只在整条流水线成功后跑：删掉本 workflow 其它已完成的 run（连同它们的 artifacts）。
+  cleanup:
+    needs: [twrp]
+    if: needs.twrp.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo
+            const current = context.runId
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              owner, repo, workflow_id: 'custom-all.yml', per_page: 100,
+            })
+            let deleted = 0
+            for (const run of runs) {
+              if (run.id === current) continue
+              if (run.status !== 'completed') continue
+              try {
+                await github.rest.actions.deleteWorkflowRun({ owner, repo, run_id: run.id })
+                deleted++
+                core.info(`deleted run ${run.id} (${run.conclusion})`)
+              } catch (e) {
+                core.warning(`delete run ${run.id} failed: ${e.message}`)
+              }
+            }
+            core.info(`cleanup done, deleted ${deleted} old run(s)`)
