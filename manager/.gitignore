@@ -8,3 +8,10 @@ captures
 .cxx
 local.properties
 key.jks
+# 签名材料绝不入库（CI 用仓库 secrets，本地用 key.properties）
+*.jks
+*.keystore
+key.properties
+pr-key.jks
+cert.der
+*.der
