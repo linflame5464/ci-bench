@@ -83,6 +83,7 @@ bun run docs:build  # Production build
 - Manager JNI mirrors every supercall; kernel or ksud API changes must be reflected there to avoid runtime drift.
 - Do not skip the `cargo ndk` steps; plain `cargo check` will not validate Android targets.
 - Manager builds fail if `libksud.so` is missing; create it before any Gradle command.
+- Never build `userspace/ksud` from a CRLF checkout: `src/installer.sh` is embedded with `include_str!` and run by `sh` on the device, so CRLF breaks every module install (`umask: illegal mode: 022`, `syntax error: expecting "do"`). `.gitattributes` forces LF for `*.sh` and `build.rs` aborts the build if CRLF sneaks in.
 
 ## Git Commit
 
