@@ -89,6 +89,8 @@ import me.weishu.kernelsu.data.repository.isSoftRebootPreferred
 import me.weishu.kernelsu.ui.component.ObserveAsEvents
 import me.weishu.kernelsu.ui.component.ScrollToTopOnChange
 import me.weishu.kernelsu.ui.component.SearchStatus
+import me.weishu.kernelsu.ui.component.ModuleIcon
+import androidx.compose.material.icons.outlined.Image
 import me.weishu.kernelsu.ui.component.bottombar.LocalRailCenterObstructionStart
 import me.weishu.kernelsu.ui.component.bottombar.LocalRailTitleAlpha
 import me.weishu.kernelsu.ui.component.bottombar.miuixPageHorizontalInsets
@@ -265,6 +267,22 @@ fun ModulePagerMiuix(
                             if (!uiState.magiskInstalled) {
                                 GlassSearchButton(searchStatus.label) {
                                     actions.onSearchStatusChange(searchStatus.copy(current = SearchStatus.Status.EXPANDED))
+                                }
+                            }
+                            // 手动刷新 registry 图标缓存；列表本身不再联网拉图标
+                            GlassIconButton(onClick = actions.onRefreshIcons) {
+                                if (uiState.isRefreshingIcons) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        modifier = Modifier.size(24.dp),
+                                        imageVector = Icons.Outlined.Image,
+                                        tint = colorScheme.onSurface,
+                                        contentDescription = stringResource(R.string.module_icons_refresh),
+                                    )
                                 }
                             }
                             GlassMenuButton(
@@ -466,6 +484,8 @@ fun ModulePagerMiuix(
                             .nestedScroll(scrollBehavior.nestedScrollConnection),
                         modules = modules,
                         updateInfoMap = uiState.updateInfo,
+                        moduleIconUrls = uiState.moduleIconUrls,
+                        moduleIconPaths = uiState.moduleIconPaths,
                         actions = actions,
                         onModuleAddShortcut = { module, type ->
                             onModuleAddShortcut(module, type)
@@ -486,6 +506,8 @@ fun ModulePagerMiuix(
                     modifier = Modifier.fillMaxSize(),
                     modules = uiState.searchResults,
                     updateInfoMap = uiState.updateInfo,
+                    moduleIconUrls = uiState.moduleIconUrls,
+                    moduleIconPaths = uiState.moduleIconPaths,
                     actions = actions,
                     onModuleAddShortcut = ::onModuleAddShortcut,
                     contentPadding = searchPadding.withContentPadding(extraTop = 6.dp),
@@ -646,6 +668,8 @@ private fun ModuleList(
     modifier: Modifier = Modifier,
     modules: List<Module>,
     updateInfoMap: Map<String, ModuleUpdateInfo>,
+    moduleIconUrls: Map<String, String> = emptyMap(),
+    moduleIconPaths: Map<String, String> = emptyMap(),
     actions: ModuleActions,
     onModuleAddShortcut: (Module, ShortcutType) -> Unit,
     contentPadding: PaddingValues,
@@ -669,6 +693,8 @@ private fun ModuleList(
             val content: @Composable () -> Unit = {
                 ModuleItem(
                     module = module,
+                    repoIconUrl = moduleIconUrls[module.id],
+                    localIconPath = moduleIconPaths[module.id],
                     updateUrl = moduleUpdateInfo.downloadUrl,
                     onUninstall = {
                         actions.onRequestUninstallConfirmation(currentModuleState.value)
@@ -715,6 +741,8 @@ private fun ModuleList(
 @Composable
 fun ModuleItem(
     module: Module,
+    repoIconUrl: String? = null,
+    localIconPath: String? = null,
     updateUrl: String,
     onUndoUninstall: () -> Unit,
     onUninstall: () -> Unit,
@@ -747,6 +775,12 @@ fun ModuleItem(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            ModuleIcon(
+                module = module,
+                repoIconUrl = repoIconUrl,
+                localIconPath = localIconPath,
+                size = 32.dp,
+            )
             Column(
                 modifier = Modifier
                     .weight(1f)
