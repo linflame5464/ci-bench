@@ -53,26 +53,33 @@ internal suspend fun isDownloadAvailable(uri: Uri): Boolean = withContext(Dispat
 }
 
 suspend fun checkNewVersion(): LatestVersionInfo = runCatching {
-    val url = "https://api.github.com/repos/tiann/KernelSU/releases/latest"
+    // 这个 fork 的构建由自己的 CI 发在固定 tag `nightly` 上；不能用 releases/latest —— 那是
+    // "最新正式版"，nightly 是 prerelease，永远拿不到。
+    val url = "https://api.github.com/repos/linflame5464/ci-bench/releases/tags/nightly"
     val request = Request.Builder().url(url).build()
     val json = ksuApp.updateHttpClient.newCall(request).readJson(timeoutMillis = 5_000)
     val changelog = json.optString("body")
 
+    // 补丁版本在文件名里（KernelSU_nightly_32753-release.apk）。滚动更新时旧资源可能还在，
+    // 所以取 versionCode 最大的那个，而不是列表里的第一个。
+    var best = LatestVersionInfo()
     val assets = json.getJSONArray("assets")
-    val versionPattern = Regex("v(.+?)_(\\d+)-")
     for (i in 0 until assets.length()) {
         val asset = assets.getJSONObject(i)
         val name = asset.getString("name")
         if (!name.endsWith(".apk")) continue
 
-        val match = versionPattern.find(name) ?: continue
-        return@runCatching LatestVersionInfo(
-            versionCode = match.groupValues[2].toInt(),
-            downloadUrl = asset.getString("browser_download_url"),
-            changelog = changelog,
-        )
+        val match = Regex("_(\\d+)-").find(name) ?: continue
+        val versionCode = match.groupValues[1].toIntOrNull() ?: continue
+        if (versionCode > best.versionCode) {
+            best = LatestVersionInfo(
+                versionCode = versionCode,
+                downloadUrl = asset.getString("browser_download_url"),
+                changelog = changelog,
+            )
+        }
     }
-    LatestVersionInfo()
+    best
 }.getOrElse {
     if (it is CancellationException) throw it
     LatestVersionInfo()
