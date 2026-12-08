@@ -46,7 +46,12 @@ jobs:
         EXPECTED_SIZE: ${{ inputs.expected_size }}
         EXPECTED_HASH: ${{ inputs.expected_hash }}
       run: |
+        # 上游写死 /__w/KernelSU/KernelSU（假设仓库名就叫 KernelSU）。fork 改名后 git 会以
+        # "dubious ownership" 拒绝 rev-list，KSU_GIT_VERSION 变空，内核版本就回退成 16，
+        # 管理器首页只显示 "版本：16-6"。这里按实际工作区补上。
         git config --global --add safe.directory /__w/KernelSU/KernelSU
+        git config --global --add safe.directory "$(pwd)"
+        git config --global --add safe.directory "$GITHUB_WORKSPACE" 2>/dev/null || true
 
         cd kernel
 
@@ -65,8 +70,16 @@ jobs:
         if [ "${{ github.event_name }}" = "pull_request" ]; then
           EXTRA_ARGS="$EXTRA_ARGS KSU_IS_PR_BUILD=1"
         fi
-        CONFIG_KSU=m CC=clang make $EXTRA_ARGS
-        
+        # 失败/缺版本号都要立刻暴露：KSU_GIT_VERSION 空了 ko 会把自己编成 16，
+        # 版本号就彻底没意义（管理器首页只显示 "16-6"）。
+        set -o pipefail
+        CONFIG_KSU=m CC=clang make $EXTRA_ARGS 2>&1 | tee /tmp/ksu-build.log
+        if grep -q "KSU_GIT_VERSION not defined" /tmp/ksu-build.log; then
+          echo "::error::KSU_GIT_VERSION 为空，ko 会自报版本 16（检查 git safe.directory 是否覆盖工作区）"
+          exit 1
+        fi
+        grep -m1 -oE "KernelSU version: [0-9]+" /tmp/ksu-build.log || true
+
         echo "=== Build completed ==="
 
         # Create output directory in GitHub workspace
