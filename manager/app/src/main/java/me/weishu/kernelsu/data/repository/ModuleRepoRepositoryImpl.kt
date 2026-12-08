@@ -85,6 +85,24 @@ class ModuleRepoRepositoryImpl : ModuleRepoRepository {
         }.onFailure { if (it is CancellationException) throw it }
     }
 
+    override suspend fun cachedModuleIcons(): Map<String, String> = withContext(Dispatchers.IO) {
+        runCatching {
+            client.cachedCatalog()?.modules.orEmpty()
+                .mapNotNull { summary -> summary.icon?.let { summary.id to client.resolve(it) } }
+                .toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    override suspend fun refreshModuleIcons(): Map<String, String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val load = client.loadCatalog()
+            load.error?.let { Log.w(TAG, "icon refresh failed, using last good catalog", it) }
+            load.catalog.modules
+                .mapNotNull { summary -> summary.icon?.let { summary.id to client.resolve(it) } }
+                .toMap()
+        }.getOrElse { cachedModuleIcons() }
+    }
+
     override suspend fun fetchDetail(moduleId: String): Result<RepoModuleDetail> = withContext(Dispatchers.IO) {
         runCatching {
             val load = client.loadDetail(moduleId)
