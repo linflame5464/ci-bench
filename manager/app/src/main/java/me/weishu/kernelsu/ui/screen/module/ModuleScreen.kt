@@ -95,6 +95,9 @@ fun ModulePager(
         onRefresh = {
             viewModel.fetchModuleList(updateCheck = ModuleViewModel.UpdateCheck.Force)
         },
+        onRefreshIcons = {
+            viewModel.refreshRegistryIcons()
+        },
         onSearchStatusChange = {
             viewModel.updateSearchStatus(it)
         },

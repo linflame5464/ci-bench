@@ -52,6 +52,12 @@ data class ModuleUiState(
     val modules: List<Module> = emptyList(),
     val moduleList: List<Module> = emptyList(),
     val updateInfo: Map<String, ModuleUpdateInfo> = emptyMap(),
+    /** Registry icon URL per module id, read from the cached catalog when the list loads. */
+    val moduleIconUrls: Map<String, String> = emptyMap(),
+    /** Icon file shipped by the module itself, per module id, discovered when the list loads. */
+    val moduleIconPaths: Map<String, String> = emptyMap(),
+    /** True while the manual "refresh module icons" action is fetching the registry. */
+    val isRefreshingIcons: Boolean = false,
     val searchStatus: SearchStatus = SearchStatus(""),
     val searchResults: List<Module> = emptyList(),
     val sortEnabledFirst: Boolean = false,
@@ -68,6 +74,8 @@ data class ModuleUiState(
 @Immutable
 data class ModuleActions(
     val onRefresh: () -> Unit,
+    /** Manual fetch of the registry icon cache; nothing else refreshes it. */
+    val onRefreshIcons: () -> Unit,
     val onSearchStatusChange: (SearchStatus) -> Unit,
     val onSearchTextChange: (String) -> Unit,
     val onClearSearch: () -> Unit,
