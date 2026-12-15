@@ -98,7 +98,7 @@
 
 | 阶段 | 产物 |
 |---|---|
-| `lkm` | 上游全部 8 个 KMI 的 `kernelsu.ko`（aarch64 + x86_64），显式传我们的 `expected_size/hash` |
+| `lkm` | 上游全部 9 个 KMI 的 `kernelsu.ko`（aarch64 + x86_64；android17-6.18 拆成 -kg5 / -kg6 两个代际），显式传我们的 `expected_size/hash` |
 | `ksuinit` | aarch64 / x86_64 / riscv64 的 `ksuinit` |
 | `ksud` | aarch64 ksud，内嵌上面所有 ko + ksuinit |
 | `ksud-extra` | **电脑用的** ksud：`ksud-windows-x86_64.exe`（`x86_64-pc-windows-gnu`）、`ksud-linux-x86_64`、`ksud-linux-aarch64`（musl 静态），同样内嵌 ko + ksuinit |
